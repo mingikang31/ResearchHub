@@ -1,0 +1,85 @@
+{
+  "name": "researchhub",
+  "version": "1.0.0",
+  "description": "Local-first macOS desktop app for managing and annotating research papers.",
+  "main": "electron/launcher.js",
+  "scripts": {
+    "dev": "npm run free-port && npm run build:electron && concurrently -k \"vite\" \"wait-on tcp:5173 && electron .\"",
+    "free-port": "pids=$(lsof -ti tcp:5173); if [ -n \"$pids\" ]; then kill -9 $pids; fi",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p electron/tsconfig.json",
+    "build": "npm run build:renderer && npm run build:electron",
+    "dist": "npm run build && electron-builder --mac",
+    "dist:mas": "npm run build && electron-builder --mac mas",
+    "start": "electron .",
+    "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "electron-updater": "^6.8.3",
+    "katex": "^0.16.44",
+    "pdf-parse": "^1.1.1",
+    "pdfjs-dist": "^4.4.168",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "react-markdown": "^10.1.0",
+    "react-pdf": "^9.2.1",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "ansi-regex": "^6.2.2",
+    "concurrently": "^9.2.1",
+    "electron": "^30.0.0",
+    "electron-builder": "^26.8.1",
+    "string-width": "^8.2.0",
+    "strip-ansi": "^7.2.0",
+    "typescript": "^6.0.2",
+    "vite": "^8.0.3",
+    "vite-plugin-static-copy": "^4.0.0",
+    "wait-on": "^9.0.4"
+  },
+  "build": {
+    "appId": "com.researchhub.desktop",
+    "productName": "ResearchHub",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "fileAssociations": [
+        {
+          "ext": "pdf",
+          "name": "PDF Document",
+          "role": "Viewer",
+          "icon": "build/pdf-icon.icns"
+        }
+      ]
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "YOUR_GITHUB_OWNER",
+      "repo": "YOUR_RELEASE_REPO"
+    }
+  }
+}

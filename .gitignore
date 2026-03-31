@@ -1,0 +1,28 @@
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-electron/
+coverage/
+*.log
+npm-debug.log*
+
+# Local runtime data (imported papers, notes, app state)
+data/papers/
+data/notebooks/
+data/researchhub-data.json
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Local tooling state
+.claude/
