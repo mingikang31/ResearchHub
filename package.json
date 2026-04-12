@@ -11,7 +11,7 @@
     "build": "npm run build:renderer && npm run build:electron",
     "dist": "npm run build && electron-builder --mac",
     "dist:mas": "npm run build && electron-builder --mac mas",
-    "start": "electron .",
+    "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit"
   },
   "keywords": [],

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type WheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -11,24 +11,48 @@ import type {
   AIAnswer,
   AIProvider,
   Category,
+  CitationGraph,
   DiscoveryItem,
+  DuplicateGroup,
+  LibrarySearchResult,
+  NoteLinkGraph,
   PaperPatch,
   PaperRecord,
+  SavedSearch,
   ScholarlyResult,
+  WatchFolderRecord,
 } from "./types";
 import { Spinner } from "./Spinner";
 import { Modal } from "./Modal";
+import { renderNotebookContent } from "./notebookLinks";
+import {
+  sortCategoriesForDisplay,
+  sortPapersAlphabetically,
+  sortStringsAlphabetically
+} from "./sorting";
+import { KnowledgeSearchView } from "./views/KnowledgeSearchView";
+import { ExplorerView } from "./views/ExplorerView";
 
-type ViewMode = "library" | "notebooks" | "search" | "discovery" | "ai";
+type ViewMode = "library" | "notebooks" | "search" | "explorer" | "ai";
 type PaperModalMode = "edit" | "import";
+type SearchMode = "library" | "semantic" | "scholarly" | "discovery";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
 
 const PDF_RENDER_OPTIONS = {
   cMapUrl: "/cmaps/",
   cMapPacked: true,
-  standardFontDataUrl: "/standard_fonts/"
+  standardFontDataUrl: "/standard_fonts/",
+  verbosity: pdfjs.VerbosityLevel.ERRORS
 } as const;
+
+const PDF_ZOOM_MIN = 0.6;
+const PDF_ZOOM_MAX = 2.4;
+const PDF_ZOOM_STEP = 0.2;
+
+function clampPdfZoomScale(value: number): number {
+  return Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, Math.round(value * 100) / 100));
+}
 
 const CATEGORY_COLOR_PALETTE = [
   "#ef4444",
@@ -66,25 +90,25 @@ const AI_PROVIDER_OPTIONS: Array<{
   {
     id: "openai",
     label: "OpenAI ChatGPT",
-    defaultModel: "gpt-4o-mini",
+    defaultModel: "gpt-5.4-mini",
     keyPlaceholder: "OpenAI API key"
   },
   {
     id: "anthropic",
     label: "Anthropic Claude",
-    defaultModel: "claude-3-5-sonnet-latest",
+    defaultModel: "claude-sonnet-4-20250514",
     keyPlaceholder: "Anthropic API key"
   },
   {
     id: "gemini",
     label: "Google Gemini",
-    defaultModel: "gemini-2.0-flash",
+    defaultModel: "gemini-2.5-flash",
     keyPlaceholder: "Google AI Studio API key"
   },
   {
     id: "xai",
     label: "xAI Grok",
-    defaultModel: "grok-2-latest",
+    defaultModel: "grok-4",
     keyPlaceholder: "xAI API key"
   },
   {
@@ -95,18 +119,81 @@ const AI_PROVIDER_OPTIONS: Array<{
   }
 ];
 
+const AI_MODEL_PRESETS: Record<AIProvider, Array<{ id: string; label: string }>> = {
+  openai: [
+    { id: "gpt-5.4", label: "GPT-5.4" },
+    { id: "gpt-5.4-mini", label: "GPT-5.4 mini" },
+    { id: "gpt-5.4-nano", label: "GPT-5.4 nano" },
+    { id: "gpt-4.1", label: "GPT-4.1" },
+    { id: "gpt-4.1-mini", label: "GPT-4.1 mini" },
+    { id: "gpt-4o", label: "GPT-4o" },
+    { id: "gpt-4o-mini", label: "GPT-4o mini" }
+  ],
+  anthropic: [
+    { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
+    { id: "claude-opus-4-20250514", label: "Claude Opus 4" },
+    { id: "claude-3-7-sonnet-latest", label: "Claude Sonnet 3.7" },
+    { id: "claude-3-5-sonnet-latest", label: "Claude Sonnet 3.5" },
+    { id: "claude-3-5-haiku-latest", label: "Claude Haiku 3.5" }
+  ],
+  gemini: [
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite" },
+    { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash" }
+  ],
+  xai: [
+    { id: "grok-4", label: "Grok 4" },
+    { id: "grok-4-latest", label: "Grok 4 Latest" },
+    { id: "grok-3", label: "Grok 3" },
+    { id: "grok-3-mini", label: "Grok 3 Mini" }
+  ],
+  deepseek: [
+    { id: "deepseek-chat", label: "DeepSeek Chat" },
+    { id: "deepseek-reasoner", label: "DeepSeek Reasoner" }
+  ]
+};
+
+const AI_MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>>> = {
+  gemini: {
+    "gemini-2.0-flash": "gemini-2.5-flash"
+  },
+  xai: {
+    "grok-2-latest": "grok-4"
+  }
+};
+
 type AIKeyMap = Record<AIProvider, string>;
+type AIModelMap = Record<AIProvider, string>;
 
 type AISettingsState = {
   provider: AIProvider;
-  model: string;
+  models: AIModelMap;
   keys: AIKeyMap;
 };
 
+type ResearchAPI = Window["researchAPI"];
+type AsyncResearchMethod = {
+  [K in keyof ResearchAPI]: ResearchAPI[K] extends (...args: any[]) => Promise<any> ? K : never;
+}[keyof ResearchAPI];
+
 const AI_SETTINGS_STORAGE_KEY = "rh-ai-settings-v1";
+const CUSTOM_MODEL_SENTINEL = "__custom_model__";
+const RESEARCH_API_BRIDGE_HINT =
+  "Electron IPC bridge is unavailable. Restart the app. If it keeps happening, rebuild the app and relaunch it.";
 
 function getDefaultModel(provider: AIProvider): string {
-  return AI_PROVIDER_OPTIONS.find((option) => option.id === provider)?.defaultModel ?? "gpt-4o-mini";
+  return AI_PROVIDER_OPTIONS.find((option) => option.id === provider)?.defaultModel ?? "gpt-5.4-mini";
+}
+
+function getDefaultAIModels(): AIModelMap {
+  return {
+    openai: getDefaultModel("openai"),
+    anthropic: getDefaultModel("anthropic"),
+    gemini: getDefaultModel("gemini"),
+    xai: getDefaultModel("xai"),
+    deepseek: getDefaultModel("deepseek")
+  };
 }
 
 function getEmptyAIKeys(): AIKeyMap {
@@ -119,10 +206,27 @@ function getEmptyAIKeys(): AIKeyMap {
   };
 }
 
+function normalizeStoredModel(provider: AIProvider, model: string | undefined): string {
+  const trimmed = model?.trim() ?? "";
+  if (!trimmed) {
+    return getDefaultModel(provider);
+  }
+
+  return AI_MODEL_MIGRATIONS[provider]?.[trimmed] ?? trimmed;
+}
+
+function getSelectedAIModel(settings: AISettingsState): string {
+  return normalizeStoredModel(settings.provider, settings.models[settings.provider]);
+}
+
+function isCustomAIModel(provider: AIProvider, model: string): boolean {
+  return !AI_MODEL_PRESETS[provider].some((entry) => entry.id === model);
+}
+
 function loadAISettings(): AISettingsState {
   const fallback: AISettingsState = {
     provider: "openai",
-    model: getDefaultModel("openai"),
+    models: getDefaultAIModels(),
     keys: getEmptyAIKeys()
   };
 
@@ -139,21 +243,80 @@ function loadAISettings(): AISettingsState {
       };
     }
 
-    const parsed = JSON.parse(raw) as Partial<AISettingsState>;
+    const parsed = JSON.parse(raw) as Partial<AISettingsState> & {
+      model?: string;
+      models?: Partial<AIModelMap>;
+    };
     const provider =
       AI_PROVIDER_OPTIONS.find((option) => option.id === parsed.provider)?.id ?? fallback.provider;
     const keys = {
       ...fallback.keys,
       ...(parsed.keys ?? {})
     };
+    const storedModels: Partial<AIModelMap> = parsed.models ?? {};
+    const models: AIModelMap = {
+      openai: normalizeStoredModel("openai", storedModels.openai ?? (provider === "openai" ? parsed.model : undefined)),
+      anthropic: normalizeStoredModel("anthropic", storedModels.anthropic ?? (provider === "anthropic" ? parsed.model : undefined)),
+      gemini: normalizeStoredModel("gemini", storedModels.gemini ?? (provider === "gemini" ? parsed.model : undefined)),
+      xai: normalizeStoredModel("xai", storedModels.xai ?? (provider === "xai" ? parsed.model : undefined)),
+      deepseek: normalizeStoredModel("deepseek", storedModels.deepseek ?? (provider === "deepseek" ? parsed.model : undefined))
+    };
 
     return {
       provider,
-      model: parsed.model?.trim() || getDefaultModel(provider),
+      models,
       keys
     };
   } catch {
     return fallback;
+  }
+}
+
+function normalizeResearchAPIError(channel: string, error: unknown): Error {
+  if (error instanceof Error && error.message.includes("sendWithPromise")) {
+    return new Error(`Failed to call Electron IPC channel "${channel}". ${RESEARCH_API_BRIDGE_HINT}`);
+  }
+
+  if (error instanceof Error) {
+    return error;
+  }
+
+  return new Error(`Failed to call Electron IPC channel "${channel}". ${RESEARCH_API_BRIDGE_HINT}`);
+}
+
+function getResearchAPI(): ResearchAPI {
+  if (typeof window === "undefined" || !window.researchAPI) {
+    throw new Error(RESEARCH_API_BRIDGE_HINT);
+  }
+
+  return window.researchAPI;
+}
+
+async function callResearchAPI<K extends AsyncResearchMethod>(
+  method: K,
+  ...args: Parameters<ResearchAPI[K]>
+): Promise<Awaited<ReturnType<ResearchAPI[K]>>> {
+  try {
+    const api = getResearchAPI();
+    const handler = api[method] as (...params: Parameters<ResearchAPI[K]>) => ReturnType<ResearchAPI[K]>;
+    return await handler(...args);
+  } catch (error) {
+    throw normalizeResearchAPIError(String(method), error);
+  }
+}
+
+function subscribeResearchMenuEvent(
+  channel: string,
+  callback: (...args: unknown[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  try {
+    return getResearchAPI().onMenuEvent(channel, callback);
+  } catch (error) {
+    const normalized = normalizeResearchAPIError(channel, error);
+    console.error(normalized);
+    onError?.(normalized);
+    return () => undefined;
   }
 }
 
@@ -202,6 +365,14 @@ function parseYearInput(input: string): number | undefined {
   return year;
 }
 
+function renderModelOptions(provider: AIProvider) {
+  return AI_MODEL_PRESETS[provider].map((model) => (
+    <option key={`${provider}-${model.id}`} value={model.id}>
+      {model.label}
+    </option>
+  ));
+}
+
 /* ── App ────────────────────────────────────────────────────────────── */
 
 export default function App() {
@@ -241,6 +412,8 @@ export default function App() {
   const [paperFormSeries, setPaperFormSeries] = useState("");
   const [paperFormCitationBibtex, setPaperFormCitationBibtex] = useState("");
   const paperModalResolveRef = useRef<((saved: boolean) => void) | null>(null);
+  const [identifierImportModalOpen, setIdentifierImportModalOpen] = useState(false);
+  const [identifierImportValue, setIdentifierImportValue] = useState("");
 
   /* generic input modal (replaces all prompt() calls) */
   const [inputModalOpen, setInputModalOpen] = useState(false);
@@ -254,10 +427,13 @@ export default function App() {
   const confirmModalResolveRef = useRef<((value: boolean) => void) | null>(null);
 
   /* search & discovery */
+  const [searchMode, setSearchMode] = useState<SearchMode>("library");
   const [searchQuery, setSearchQuery] = useState("");
+  const [librarySearchResults, setLibrarySearchResults] = useState<LibrarySearchResult[]>([]);
   const [searchResults, setSearchResults] = useState<ScholarlyResult[]>([]);
   const [discoveryTopic, setDiscoveryTopic] = useState("machine learning");
   const [discoveryResults, setDiscoveryResults] = useState<DiscoveryItem[]>([]);
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
 
   /* AI */
   const [aiQuestion, setAiQuestion] = useState("");
@@ -265,6 +441,7 @@ export default function App() {
   const [aiSettingsModalOpen, setAiSettingsModalOpen] = useState(false);
   const [aiPaperSearchQuery, setAiPaperSearchQuery] = useState("");
   const [aiSelectedPaperId, setAiSelectedPaperId] = useState<string | null>(null);
+  const [aiSelectedPaperIds, setAiSelectedPaperIds] = useState<string[]>([]);
   const [aiAnswer, setAiAnswer] = useState<AIAnswer | null>(null);
   const [aiHistory, setAiHistory] = useState<AIAnswer[]>([]);
 
@@ -272,11 +449,19 @@ export default function App() {
   const [noteFolders, setNoteFolders] = useState<string[]>([]);
   const [selectedFolder, setSelectedFolder] = useState("");
   const [noteFiles, setNoteFiles] = useState<string[]>([]);
+  const [allNoteRefs, setAllNoteRefs] = useState<Array<{ folder: string; fileName: string }>>([]);
   const [noteFilesLoading, setNoteFilesLoading] = useState(false);
   const [selectedNote, setSelectedNote] = useState("");
   const [noteContent, setNoteContent] = useState("# Notes\n");
+  const [noteLinkGraph, setNoteLinkGraph] = useState<NoteLinkGraph>({ links: [], backlinks: [] });
   const noteAutoSaveRef = useRef<NodeJS.Timeout | null>(null);
   const lastSelectedNoteByFolderRef = useRef<Record<string, string>>({});
+
+  /* workspace */
+  const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([]);
+  const [watchFolders, setWatchFolders] = useState<WatchFolderRecord[]>([]);
+  const [citationFocusPaperId, setCitationFocusPaperId] = useState<string | null>(null);
+  const [citationGraph, setCitationGraph] = useState<CitationGraph | null>(null);
 
   /* PDF */
   const [paperPdfData, setPaperPdfData] = useState<Uint8Array | null>(null);
@@ -289,6 +474,7 @@ export default function App() {
   const pdfViewportRef = useRef<HTMLDivElement | null>(null);
   const [pdfPageCount, setPdfPageCount] = useState(0);
   const [pdfPageWidth, setPdfPageWidth] = useState(900);
+  const [pdfZoomScale, setPdfZoomScale] = useState(1);
   const [pdfRenderEpoch, setPdfRenderEpoch] = useState(0);
   const [isWindowResizing, setIsWindowResizing] = useState(false);
   const libraryViewRef = useRef<HTMLDivElement | null>(null);
@@ -318,25 +504,52 @@ export default function App() {
     [papers, aiSelectedPaperId]
   );
 
+  const aiSelectedPapers = useMemo(
+    () => sortPapersAlphabetically(papers.filter((paper) => aiSelectedPaperIds.includes(paper.id))),
+    [papers, aiSelectedPaperIds]
+  );
+
   const aiContextPapers = useMemo(() => {
     const query = aiPaperSearchQuery.trim().toLowerCase();
     if (!query) {
-      return papers;
+      return sortPapersAlphabetically(papers);
     }
 
-    return papers.filter((paper) => {
-      const haystack = [
-        paper.title,
-        paper.authors.join(" "),
-        paper.year ? String(paper.year) : "",
-        paper.citationBibtex ?? ""
-      ]
-        .join(" ")
-        .toLowerCase();
+    return sortPapersAlphabetically(
+      papers.filter((paper) => {
+        const haystack = [
+          paper.title,
+          paper.authors.join(" "),
+          paper.year ? String(paper.year) : "",
+          paper.citationBibtex ?? ""
+        ]
+          .join(" ")
+          .toLowerCase();
 
-      return haystack.includes(query);
-    });
+        return haystack.includes(query);
+      })
+    );
   }, [papers, aiPaperSearchQuery]);
+
+  const sortedCategories = useMemo(() => sortCategoriesForDisplay(categories), [categories]);
+  const sortedNoteFolders = useMemo(() => sortStringsAlphabetically(noteFolders), [noteFolders]);
+  const sortedNoteFiles = useMemo(() => sortStringsAlphabetically(noteFiles), [noteFiles]);
+  const renderedPdfPageWidth = useMemo(
+    () => Math.max(320, Math.round(pdfPageWidth * pdfZoomScale)),
+    [pdfPageWidth, pdfZoomScale]
+  );
+  const pdfZoomPercent = useMemo(() => Math.round(pdfZoomScale * 100), [pdfZoomScale]);
+  const canAdjustPdfZoom = Boolean(paperPdfData || paperPdfBlobUrl) && !isPdfBusy;
+
+  const renderedNoteContent = useMemo(
+    () =>
+      renderNotebookContent(
+        noteContent,
+        papers,
+        allNoteRefs
+      ),
+    [noteContent, papers, allNoteRefs]
+  );
 
   useEffect(() => {
     localStorage.setItem(AI_SETTINGS_STORAGE_KEY, JSON.stringify(aiSettings));
@@ -345,6 +558,7 @@ export default function App() {
   useEffect(() => {
     if (papers.length === 0) {
       setAiSelectedPaperId(null);
+      setAiSelectedPaperIds([]);
       return;
     }
 
@@ -356,8 +570,18 @@ export default function App() {
       return;
     }
 
-    setAiSelectedPaperId(selectedPaperId ?? papers[0].id);
+    setAiSelectedPaperId(selectedPaperId ?? sortPapersAlphabetically(papers)[0].id);
   }, [papers, aiSelectedPaperId, selectedPaperId]);
+
+  useEffect(() => {
+    setAiSelectedPaperIds((current) => {
+      const existingIds = current.filter((paperId) => papers.some((paper) => paper.id === paperId));
+      if (aiSelectedPaperId && !existingIds.includes(aiSelectedPaperId)) {
+        return [aiSelectedPaperId, ...existingIds];
+      }
+      return existingIds;
+    });
+  }, [aiSelectedPaperId, papers]);
 
   const applyLibraryPaneWidth = useCallback((width: number) => {
     const rounded = Math.round(width);
@@ -408,6 +632,29 @@ export default function App() {
     });
   }, []);
 
+  const handleOpenExternal = useCallback((url: string) => {
+    void callResearchAPI("openExternal", url).catch((error) => {
+      setStatus(error instanceof Error ? error.message : "Failed to open link");
+    });
+  }, []);
+
+  const adjustPdfZoom = useCallback((delta: number) => {
+    setPdfZoomScale((current) => clampPdfZoomScale(current + delta));
+  }, []);
+
+  const resetPdfZoom = useCallback(() => {
+    setPdfZoomScale(1);
+  }, []);
+
+  const handlePdfViewportWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
+    if (!event.ctrlKey && !event.metaKey) {
+      return;
+    }
+
+    event.preventDefault();
+    adjustPdfZoom(event.deltaY < 0 ? PDF_ZOOM_STEP : -PDF_ZOOM_STEP);
+  }, [adjustPdfZoom]);
+
   /* ── Status auto-clear ─────────────────────────────────────────── */
 
   useEffect(() => {
@@ -420,44 +667,99 @@ export default function App() {
     applyLibraryPaneWidth(libraryPaneWidthRef.current);
   }, [applyLibraryPaneWidth]);
 
+  const refreshWorkspaceData = useCallback(async () => {
+    try {
+      const [nextDuplicates, nextSavedSearches, nextWatchFolders] = await Promise.all([
+        callResearchAPI("listDuplicateGroups"),
+        callResearchAPI("listSavedSearches"),
+        callResearchAPI("listWatchFolders")
+      ]);
+
+      setDuplicates(nextDuplicates);
+      setSavedSearches(nextSavedSearches);
+      setWatchFolders(nextWatchFolders);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to load workspace data");
+    }
+  }, []);
+
+  const refreshAllNoteRefs = useCallback(async (folders: string[]) => {
+    try {
+      const refs = await Promise.all(
+        folders.map(async (folder) => {
+          const files = await callResearchAPI("listNoteFiles", folder);
+          return files.map((fileName) => ({ folder, fileName }));
+        })
+      );
+      setAllNoteRefs(refs.flat());
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to load notes");
+    }
+  }, []);
+
   /* ── Initial load ──────────────────────────────────────────────── */
 
   useEffect(() => {
     void (async () => {
-      const [loadedPapers, loadedCategories, folders] = await Promise.all([
-        window.researchAPI.listPapers(),
-        window.researchAPI.listCategories(),
-        window.researchAPI.listNoteFolders(),
-      ]);
+      try {
+        const [loadedPapers, loadedCategories, folders] = await Promise.all([
+          callResearchAPI("listPapers"),
+          callResearchAPI("listCategories"),
+          callResearchAPI("listNoteFolders")
+        ]);
 
-      setPapers(loadedPapers);
-      setCategories(loadedCategories);
-      setNoteFolders(folders);
+        const sortedLoadedPapers = sortPapersAlphabetically(loadedPapers);
+        const sortedFolders = sortStringsAlphabetically(folders);
 
-      if (loadedPapers.length > 0) setSelectedPaperId(loadedPapers[0].id);
-      if (loadedCategories.length) setSelectedCategoryId(null); // "All" by default
-      if (folders.length) setSelectedFolder(folders[0]);
+        setPapers(loadedPapers);
+        setCategories(loadedCategories);
+        setNoteFolders(sortedFolders);
+        await refreshAllNoteRefs(folders);
+        await refreshWorkspaceData();
+
+        if (sortedLoadedPapers.length > 0) setSelectedPaperId(sortedLoadedPapers[0].id);
+        if (loadedCategories.length) setSelectedCategoryId(null); // "All" by default
+        if (sortedFolders.length) setSelectedFolder(sortedFolders[0]);
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : "Failed to initialize app");
+      }
     })();
-  }, []);
+  }, [refreshAllNoteRefs, refreshWorkspaceData]);
 
   /* ── Menu events from Electron ─────────────────────────────────── */
 
   useEffect(() => {
     const cleanups = [
-      window.researchAPI.onMenuEvent("menu:import-pdf", () => void handleBrowseImport()),
-      window.researchAPI.onMenuEvent("menu:navigate", (view: unknown) => {
-        if (typeof view === "string") setViewMode(view as ViewMode);
+      subscribeResearchMenuEvent("menu:import-pdf", () => void handleBrowseImport(), (error) => {
+        setStatus(error.message);
       }),
-      window.researchAPI.onMenuEvent("papers-updated", () => {
+      subscribeResearchMenuEvent("menu:navigate", (view: unknown) => {
+        if (typeof view === "string") setViewMode(view as ViewMode);
+      }, (error) => {
+        setStatus(error.message);
+      }),
+      subscribeResearchMenuEvent("papers-updated", () => {
         void (async () => {
-          const next = await window.researchAPI.listPapers();
-          setPapers(next);
-          setSelectedPaperId((current) => current ?? next[0]?.id ?? null);
+          try {
+            const next = await callResearchAPI("listPapers");
+            setPapers(next);
+            const firstSortedPaperId = sortPapersAlphabetically(next)[0]?.id ?? null;
+            setSelectedPaperId((current) => current ?? firstSortedPaperId);
+            await refreshWorkspaceData();
+          } catch (error) {
+            setStatus(error instanceof Error ? error.message : "Failed to refresh papers");
+          }
         })();
+      }, (error) => {
+        setStatus(error.message);
       }),
     ];
     return () => cleanups.forEach((fn) => fn());
-  }, []);
+  }, [refreshWorkspaceData]);
+
+  useEffect(() => {
+    void refreshAllNoteRefs(noteFolders);
+  }, [noteFolders, refreshAllNoteRefs]);
 
   /* ── Paper selection → PDF load + tracking ─────────────────────── */
 
@@ -485,8 +787,7 @@ export default function App() {
     setIsPdfBusy(true);
 
     // Increment views
-    void window.researchAPI
-      .updatePaperProgress(selectedPaperId, {
+    void callResearchAPI("updatePaperProgress", selectedPaperId, {
         views: paper.views + 1,
         lastOpenedAt: new Date().toISOString(),
       })
@@ -505,8 +806,7 @@ export default function App() {
       const elapsed = Math.floor((Date.now() - readingStartTimeRef.current) / 1000);
       const total = accumulatedTimeRef.current + elapsed;
       if (elapsed > 0 && elapsed % 30 === 0) {
-        void window.researchAPI
-          .updatePaperProgress(selectedPaperId, { timeSpentSeconds: total })
+        void callResearchAPI("updatePaperProgress", selectedPaperId, { timeSpentSeconds: total })
           .then((updated) => {
             if (!updated) return;
             setPapers((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
@@ -521,7 +821,7 @@ export default function App() {
     void (async () => {
       const requestId = ++pdfLoadRequestIdRef.current;
       try {
-        const pdfBytes = await window.researchAPI.getPaperPdfData(selectedPaperId);
+        const pdfBytes = await callResearchAPI("getPaperPdfData", selectedPaperId);
         if (requestId !== pdfLoadRequestIdRef.current) {
           return;
         }
@@ -564,7 +864,7 @@ export default function App() {
         clearInterval(readingTimerRef.current);
         readingTimerRef.current = null;
         const elapsed = Math.floor((Date.now() - readingStartTimeRef.current) / 1000);
-        void window.researchAPI.updatePaperProgress(selectedPaperId, {
+        void callResearchAPI("updatePaperProgress", selectedPaperId, {
           timeSpentSeconds: accumulatedTimeRef.current + elapsed,
         }).catch(() => undefined);
       }
@@ -845,25 +1145,32 @@ export default function App() {
     setNoteContent("# Notes\n");
 
     void (async () => {
-      const files = await window.researchAPI.listNoteFiles(folderAtStart);
-      if (cancelled) return;
+      try {
+        const files = await callResearchAPI("listNoteFiles", folderAtStart);
+        if (cancelled) return;
 
-      setNoteFiles(files);
-      setNoteFilesLoading(false);
+        const sortedFiles = sortStringsAlphabetically(files);
+        setNoteFiles(sortedFiles);
+        setNoteFilesLoading(false);
 
-      if (!files.length) {
-        setSelectedNote("");
-        delete lastSelectedNoteByFolderRef.current[folderAtStart];
-        return;
+        if (!sortedFiles.length) {
+          setSelectedNote("");
+          delete lastSelectedNoteByFolderRef.current[folderAtStart];
+          return;
+        }
+
+        const preferredNote = lastSelectedNoteByFolderRef.current[folderAtStart];
+        if (preferredNote && sortedFiles.includes(preferredNote)) {
+          setSelectedNote(preferredNote);
+          return;
+        }
+
+        setSelectedNote(sortedFiles[0]);
+      } catch (error) {
+        if (cancelled) return;
+        setNoteFilesLoading(false);
+        setStatus(error instanceof Error ? error.message : "Failed to load notes");
       }
-
-      const preferredNote = lastSelectedNoteByFolderRef.current[folderAtStart];
-      if (preferredNote && files.includes(preferredNote)) {
-        setSelectedNote(preferredNote);
-        return;
-      }
-
-      setSelectedNote(files[0]);
     })();
 
     return () => {
@@ -887,15 +1194,45 @@ export default function App() {
     const folderAtStart = selectedFolder;
     const noteAtStart = selectedNote;
 
-    void window.researchAPI.getNoteContent(folderAtStart, noteAtStart).then((content) => {
-      if (cancelled) return;
-      setNoteContent(content);
-    });
+    void callResearchAPI("getNoteContent", folderAtStart, noteAtStart)
+      .then((content) => {
+        if (cancelled) return;
+        setNoteContent(content);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setNoteContent("# Notes\n");
+        setStatus(error instanceof Error ? error.message : "Failed to load note");
+      });
 
     return () => {
       cancelled = true;
     };
   }, [selectedFolder, selectedNote]);
+
+  useEffect(() => {
+    if (!selectedFolder || !selectedNote) {
+      setNoteLinkGraph({ links: [], backlinks: [] });
+      return;
+    }
+
+    let cancelled = false;
+
+    void callResearchAPI("getNoteLinkGraph", selectedFolder, selectedNote)
+      .then((graph) => {
+        if (cancelled) return;
+        setNoteLinkGraph(graph);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setNoteLinkGraph({ links: [], backlinks: [] });
+        setStatus(error instanceof Error ? error.message : "Failed to load note links");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFolder, selectedNote, noteContent]);
 
   /* auto-save note content */
   const handleNoteChange = useCallback(
@@ -904,7 +1241,7 @@ export default function App() {
       if (noteAutoSaveRef.current) clearTimeout(noteAutoSaveRef.current);
       noteAutoSaveRef.current = setTimeout(() => {
         if (selectedFolder && selectedNote) {
-          void window.researchAPI.saveNoteContent(selectedFolder, selectedNote, value);
+          void callResearchAPI("saveNoteContent", selectedFolder, selectedNote, value).catch(() => undefined);
         }
       }, 1500);
     },
@@ -914,16 +1251,22 @@ export default function App() {
   /* ── Derived ───────────────────────────────────────────────────── */
 
   const filteredPapers = useMemo(() => {
-    if (!selectedCategoryId) return papers;
-    return papers.filter((p) => p.categoryId === selectedCategoryId);
+    if (!selectedCategoryId) {
+      return sortPapersAlphabetically(papers);
+    }
+
+    return sortPapersAlphabetically(papers.filter((paper) => paper.categoryId === selectedCategoryId));
   }, [papers, selectedCategoryId]);
 
   /* ── Paper actions ─────────────────────────────────────────────── */
 
   const refreshPapers = async () => {
-    const next = await window.researchAPI.listPapers();
+    const next = await callResearchAPI("listPapers");
     setPapers(next);
-    if (!selectedPaperId && next.length) setSelectedPaperId(next[0].id);
+    if (!selectedPaperId && next.length) {
+      setSelectedPaperId(sortPapersAlphabetically(next)[0].id);
+    }
+    await refreshWorkspaceData();
   };
 
   const openPaperModal = (paper: PaperRecord, mode: PaperModalMode = "edit") => {
@@ -989,7 +1332,7 @@ export default function App() {
     let ok = 0;
     for (const filePath of pdfPaths) {
       try {
-        const imported = await window.researchAPI.importPdf(filePath);
+        const imported = await callResearchAPI("importPdf", filePath);
         setSelectedPaperId(imported.id);
         ok++;
         await refreshPapers();
@@ -1030,8 +1373,22 @@ export default function App() {
   };
 
   const handleBrowseImport = async () => {
-    const files = await window.researchAPI.pickPdfs();
+    const files = await callResearchAPI("pickPdfs");
     if (files.length) await importFiles(files);
+  };
+
+  const openIdentifierImportModal = () => {
+    setIdentifierImportValue("");
+    setIdentifierImportModalOpen(true);
+  };
+
+  const closeIdentifierImportModal = () => {
+    if (busy) {
+      return;
+    }
+
+    setIdentifierImportModalOpen(false);
+    setIdentifierImportValue("");
   };
 
   const handleLibraryPaneResizeStart = () => {
@@ -1043,10 +1400,8 @@ export default function App() {
   };
 
   const handleDeletePaper = async (paperId: string) => {
-    const ok = await showConfirmModal("Delete this paper? This cannot be undone.");
-    if (!ok) return;
     try {
-      await window.researchAPI.deletePaper(paperId);
+      await callResearchAPI("deletePaper", paperId);
       if (selectedPaperId === paperId) setSelectedPaperId(null);
       await refreshPapers();
       setStatus("Paper deleted");
@@ -1097,10 +1452,10 @@ export default function App() {
     try {
       setBusy(true);
 
-      let updated = await window.researchAPI.updatePaper(editingPaperId, patch);
+      let updated = await callResearchAPI("updatePaper", editingPaperId, patch);
 
       if (currentPaper && currentPaper.categoryId !== paperFormCategoryId) {
-        updated = await window.researchAPI.movePaperToCategory(editingPaperId, paperFormCategoryId);
+        updated = await callResearchAPI("movePaperToCategory", editingPaperId, paperFormCategoryId);
       }
 
       setPapers((prev) => prev.map((paper) => (paper.id === updated.id ? updated : paper)));
@@ -1136,8 +1491,8 @@ export default function App() {
     try {
       const selectedColor = normalizeCategoryColor(categoryColor);
       const updated = editingCategoryId
-        ? await window.researchAPI.updateCategory(editingCategoryId, categoryName, selectedColor)
-        : await window.researchAPI.createCategory(categoryName, selectedColor);
+        ? await callResearchAPI("updateCategory", editingCategoryId, categoryName, selectedColor)
+        : await callResearchAPI("createCategory", categoryName, selectedColor);
       setCategories(updated);
       setCategoryModalOpen(false);
       setStatus(editingCategoryId ? "Category updated" : "Category created");
@@ -1150,7 +1505,7 @@ export default function App() {
     const ok = await showConfirmModal("Delete this category? Papers will move to Uncategorized.");
     if (!ok) return;
     try {
-      const updated = await window.researchAPI.deleteCategory(categoryId);
+      const updated = await callResearchAPI("deleteCategory", categoryId);
       setCategories(updated);
       if (selectedCategoryId === categoryId) setSelectedCategoryId(null);
       await refreshPapers();
@@ -1163,7 +1518,7 @@ export default function App() {
   const handleCategoryDrop = async (categoryId: string) => {
     if (!draggedPaperId) return;
     try {
-      await window.researchAPI.movePaperToCategory(draggedPaperId, categoryId);
+      await callResearchAPI("movePaperToCategory", draggedPaperId, categoryId);
       await refreshPapers();
       setStatus("Paper moved");
     } catch (error) {
@@ -1178,7 +1533,7 @@ export default function App() {
   const handleCreateFolder = async () => {
     const name = await showInputModal("New folder name");
     if (!name) return;
-    const folders = await window.researchAPI.createNoteFolder(name);
+    const folders = sortStringsAlphabetically(await callResearchAPI("createNoteFolder", name));
     setNoteFolders(folders);
     setSelectedFolder(name);
   };
@@ -1186,7 +1541,7 @@ export default function App() {
   const handleRenameFolder = async (oldName: string) => {
     const newName = await showInputModal("Rename folder", oldName);
     if (!newName || newName === oldName) return;
-    const folders = await window.researchAPI.renameNoteFolder(oldName, newName);
+    const folders = sortStringsAlphabetically(await callResearchAPI("renameNoteFolder", oldName, newName));
     setNoteFolders(folders);
 
     const oldSelectedNote = lastSelectedNoteByFolderRef.current[oldName];
@@ -1201,7 +1556,7 @@ export default function App() {
   const handleDeleteFolder = async (name: string) => {
     const ok = await showConfirmModal(`Delete folder "${name}" and all its notes?`);
     if (!ok) return;
-    const folders = await window.researchAPI.deleteNoteFolder(name);
+    const folders = sortStringsAlphabetically(await callResearchAPI("deleteNoteFolder", name));
     setNoteFolders(folders);
     delete lastSelectedNoteByFolderRef.current[name];
     if (selectedFolder === name) setSelectedFolder(folders[0] || "");
@@ -1212,7 +1567,7 @@ export default function App() {
     if (!selectedFolder) return;
     const title = await showInputModal("New note title");
     if (!title) return;
-    const files = await window.researchAPI.createNoteFile(selectedFolder, title);
+    const files = sortStringsAlphabetically(await callResearchAPI("createNoteFile", selectedFolder, title));
     setNoteFiles(files);
     const newFile = files.find((f) => f.startsWith(title));
     if (newFile) {
@@ -1224,7 +1579,7 @@ export default function App() {
   const handleRenameNote = async (oldName: string) => {
     const newName = await showInputModal("Rename note", oldName.replace(".md", ""));
     if (!newName) return;
-    const files = await window.researchAPI.renameNoteFile(selectedFolder, oldName, newName);
+    const files = sortStringsAlphabetically(await callResearchAPI("renameNoteFile", selectedFolder, oldName, newName));
     setNoteFiles(files);
     const renamed = files.find((f) => f.startsWith(newName));
     if (renamed) {
@@ -1236,7 +1591,7 @@ export default function App() {
   const handleDeleteNote = async (fileName: string) => {
     const ok = await showConfirmModal(`Delete "${fileName}"?`);
     if (!ok) return;
-    const files = await window.researchAPI.deleteNoteFile(selectedFolder, fileName);
+    const files = sortStringsAlphabetically(await callResearchAPI("deleteNoteFile", selectedFolder, fileName));
     setNoteFiles(files);
 
     if (selectedNote === fileName) {
@@ -1254,44 +1609,294 @@ export default function App() {
 
   /* ── Search ────────────────────────────────────────────────────── */
 
-  const runSearch = async () => {
-    if (!searchQuery.trim()) return;
+  const executeSearch = useCallback(async (
+    mode: SearchMode,
+    rawQuery: string,
+    options?: {
+      savedSearchId?: string;
+      openSearchView?: boolean;
+    }
+  ) => {
+    const query = rawQuery.trim();
+    if (!query) {
+      return;
+    }
+
     setBusy(true);
-    setStatus("Searching...");
+    if (options?.openSearchView ?? true) {
+      setViewMode("search");
+    }
+    setSearchMode(mode);
+    if (mode === "discovery") {
+      setDiscoveryTopic(query);
+    } else {
+      setSearchQuery(query);
+    }
+
+    setStatus(mode === "discovery" ? "Loading discovery feed..." : "Searching...");
+
     try {
-      const results = await window.researchAPI.searchScholarly(searchQuery);
-      setSearchResults(results);
-      setStatus(results.length ? `Found ${results.length} results` : "No results found");
+      if (mode === "library") {
+        const results = await callResearchAPI("searchLibrary", query, "fulltext");
+        setLibrarySearchResults(results);
+        setSearchResults([]);
+        setDiscoveryResults([]);
+        setStatus(results.length ? `Found ${results.length} library results` : "No library matches");
+      } else if (mode === "semantic") {
+        const results = await callResearchAPI("searchLibrary", query, "semantic");
+        setLibrarySearchResults(results);
+        setSearchResults([]);
+        setDiscoveryResults([]);
+        setStatus(results.length ? `Found ${results.length} semantic matches` : "No semantic matches");
+      } else if (mode === "scholarly") {
+        const results = await callResearchAPI("searchScholarly", query);
+        setSearchResults(results);
+        setLibrarySearchResults([]);
+        setDiscoveryResults([]);
+        setStatus(results.length ? `Found ${results.length} results` : "No results found");
+      } else {
+        const items = await callResearchAPI("discoveryFeed", query);
+        setDiscoveryResults(items);
+        setLibrarySearchResults([]);
+        setSearchResults([]);
+        setStatus(items.length ? `Found ${items.length} discovery results` : "No discovery results");
+      }
+
+      if (options?.savedSearchId) {
+        try {
+          const refreshedSavedSearches = await callResearchAPI("refreshSavedSearch", options.savedSearchId);
+          setSavedSearches(refreshedSavedSearches);
+        } catch (refreshError) {
+          setStatus(refreshError instanceof Error ? refreshError.message : "Failed to refresh saved search");
+        }
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Search failed");
     } finally {
       setBusy(false);
     }
+  }, []);
+
+  const runSearch = async () => {
+    const query = searchMode === "discovery"
+      ? discoveryTopic.trim() || searchQuery.trim()
+      : searchQuery.trim();
+    await executeSearch(searchMode, query);
   };
 
-  /* ── Discovery ─────────────────────────────────────────────────── */
+  const handleSaveCurrentSearch = async () => {
+    const activeQuery = searchMode === "discovery" ? discoveryTopic.trim() || searchQuery.trim() : searchQuery.trim();
+    if (!activeQuery) {
+      setStatus("Enter a query first.");
+      return;
+    }
 
-  const runDiscovery = async () => {
-    if (!discoveryTopic.trim()) return;
-    setBusy(true);
-    setStatus("Loading discovery feed...");
+    const name = await showInputModal("Save search as", activeQuery);
+    if (!name) {
+      return;
+    }
+
     try {
-      const items = await window.researchAPI.discoveryFeed(discoveryTopic);
-      setDiscoveryResults(items);
-      setStatus(items.length ? `Found ${items.length} papers` : "No results");
+      const next = await callResearchAPI("createSavedSearch", name, activeQuery, searchMode);
+      setSavedSearches(next);
+      setStatus("Saved search created");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Discovery failed");
+      setStatus(error instanceof Error ? error.message : "Failed to save search");
+    }
+  };
+
+  const handleRefreshSavedSearch = async (savedSearchId: string) => {
+    const savedSearch = savedSearches.find((entry) => entry.id === savedSearchId);
+    if (!savedSearch) {
+      setStatus("Saved search not found");
+      return;
+    }
+
+    await executeSearch(savedSearch.mode, savedSearch.query, {
+      savedSearchId,
+      openSearchView: true
+    });
+  };
+
+  const handleDeleteSavedSearch = async (savedSearchId: string) => {
+    try {
+      const next = await callResearchAPI("deleteSavedSearch", savedSearchId);
+      setSavedSearches(next);
+      setStatus("Saved search deleted");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to delete saved search");
+    }
+  };
+
+  const openPaperFromResult = (paperId: string) => {
+    setSelectedPaperId(paperId);
+    setCitationFocusPaperId(paperId);
+    setViewMode("library");
+  };
+
+  const openNoteFromResult = (folder: string, fileName: string) => {
+    lastSelectedNoteByFolderRef.current[folder] = fileName;
+    setSelectedFolder(folder);
+    setSelectedNote(fileName);
+    setViewMode("notebooks");
+  };
+
+  const handleMergeDuplicateGroup = async (canonicalPaperId: string, duplicatePaperIds: string[]) => {
+    try {
+      await callResearchAPI("mergeDuplicateGroup", canonicalPaperId, duplicatePaperIds);
+      await refreshPapers();
+      if (selectedPaperId && duplicatePaperIds.includes(selectedPaperId)) {
+        setSelectedPaperId(canonicalPaperId);
+      }
+      setStatus("Duplicate papers merged");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to merge duplicates");
+    }
+  };
+
+  const handleAddWatchFolder = async () => {
+    const folderPath = await callResearchAPI("pickFolder");
+    if (!folderPath) return;
+    try {
+      const next = await callResearchAPI("addWatchFolder", folderPath);
+      setWatchFolders(next);
+      await refreshPapers();
+      setStatus("Watch folder added");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to add watch folder");
+    }
+  };
+
+  const handleRemoveWatchFolder = async (watchFolderId: string) => {
+    try {
+      const next = await callResearchAPI("removeWatchFolder", watchFolderId);
+      setWatchFolders(next);
+      setStatus("Watch folder removed");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to remove watch folder");
+    }
+  };
+
+  const handleImportIdentifier = async (value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setStatus("Enter an arXiv link, DOI, or PDF URL.");
+      return false;
+    }
+
+    try {
+      setBusy(true);
+      const imported = await callResearchAPI("importIdentifier", trimmed);
+      await refreshPapers();
+      setSelectedPaperId(imported.id);
+      setViewMode("library");
+      setStatus("Imported paper from identifier");
+      return true;
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to import identifier");
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
+  const submitIdentifierImportModal = async () => {
+    const imported = await handleImportIdentifier(identifierImportValue);
+    if (!imported) {
+      return;
+    }
+
+    setIdentifierImportModalOpen(false);
+    setIdentifierImportValue("");
+  };
+
+  const handleCreateBackup = async (passphrase?: string) => {
+    try {
+      const filePath = await callResearchAPI("createBackup", passphrase);
+      setStatus(filePath ? `Backup created at ${filePath}` : "Backup cancelled");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to create backup");
+    }
+  };
+
+  const handleRestoreBackup = async (passphrase?: string) => {
+    const ok = await showConfirmModal("Restore a backup and replace current local data?");
+    if (!ok) return;
+    try {
+      const restored = await callResearchAPI("restoreBackup", passphrase);
+      if (!restored) {
+        setStatus("Restore cancelled");
+        return;
+      }
+
+      const [loadedPapers, loadedCategories, folders] = await Promise.all([
+        callResearchAPI("listPapers"),
+        callResearchAPI("listCategories"),
+        callResearchAPI("listNoteFolders")
+      ]);
+
+      setPapers(loadedPapers);
+      setCategories(loadedCategories);
+      setNoteFolders(folders);
+      await refreshAllNoteRefs(folders);
+      await refreshWorkspaceData();
+      setSelectedPaperId(loadedPapers[0]?.id ?? null);
+      setSelectedFolder(folders[0] ?? "");
+      setStatus("Backup restored");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to restore backup");
+    }
+  };
+
+  const handleCopyCitation = async (paperId: string, format: "bibtex" | "ris") => {
+    try {
+      const content = await callResearchAPI("exportCitations", [paperId], format);
+      await callResearchAPI("copyText", content);
+      setStatus(`${format.toUpperCase()} copied`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to copy citation");
+    }
+  };
+
+  const handleSaveCitationFile = async (paperId: string, format: "bibtex" | "ris") => {
+    try {
+      const savedPath = await callResearchAPI("saveCitationsToFile", [paperId], format);
+      setStatus(savedPath ? `Saved citations to ${savedPath}` : "Save cancelled");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to save citations");
+    }
+  };
+
+  const refreshCitationGraph = async (paperId = citationFocusPaperId) => {
+    if (!paperId) {
+      setCitationGraph(null);
+      return;
+    }
+
+    try {
+      const graph = await callResearchAPI("getCitationGraph", paperId);
+      setCitationGraph(graph);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Failed to load citation graph");
+    }
+  };
+
+  const handleSelectCitationFocus = (paperId: string) => {
+    setCitationFocusPaperId(paperId);
+    void refreshCitationGraph(paperId);
+  };
+
+  useEffect(() => {
+    if (viewMode === "explorer" && !citationFocusPaperId && selectedPaperId) {
+      handleSelectCitationFocus(selectedPaperId);
+    }
+  }, [viewMode, citationFocusPaperId, selectedPaperId]);
+
   const handleAIProviderChange = (provider: AIProvider) => {
     setAiSettings((current) => {
       return {
         ...current,
-        provider,
-        model: getDefaultModel(provider)
+        provider
       };
     });
   };
@@ -1299,7 +1904,10 @@ export default function App() {
   const handleAIModelChange = (model: string) => {
     setAiSettings((current) => ({
       ...current,
-      model
+      models: {
+        ...current.models,
+        [current.provider]: model
+      }
     }));
   };
 
@@ -1316,7 +1924,10 @@ export default function App() {
   /* ── AI ────────────────────────────────────────────────────────── */
 
   const runAI = async () => {
-    if (!aiQuestion.trim() || !aiSelectedPaper) return;
+    const selectedIds = aiSelectedPaperIds.length > 0
+      ? aiSelectedPaperIds
+      : aiSelectedPaper ? [aiSelectedPaper.id] : [];
+    if (!aiQuestion.trim() || selectedIds.length === 0) return;
 
     const apiKey = aiSettings.keys[aiSettings.provider].trim();
     if (!apiKey) {
@@ -1328,15 +1939,28 @@ export default function App() {
     setBusy(true);
 
     try {
-      const answer = await window.researchAPI.askAI(
-        aiSelectedPaper.id,
-        aiQuestion,
-        {
-          provider: aiSettings.provider,
-          model: aiSettings.model.trim() || getDefaultModel(aiSettings.provider),
-          apiKey
-        }
-      );
+      const selectedModel = getSelectedAIModel(aiSettings);
+      const answer = selectedIds.length > 1
+        ? await callResearchAPI(
+            "askAIMulti",
+            selectedIds,
+            aiQuestion,
+            {
+              provider: aiSettings.provider,
+              model: selectedModel,
+              apiKey
+            }
+          )
+        : await callResearchAPI(
+            "askAI",
+            selectedIds[0],
+            aiQuestion,
+            {
+              provider: aiSettings.provider,
+              model: selectedModel,
+              apiKey
+            }
+          );
       setAiAnswer(answer);
       setAiHistory((prev) => [answer, ...prev].slice(0, 20));
     } catch (error) {
@@ -1362,13 +1986,22 @@ export default function App() {
       <aside className="app-sidebar">
         <div className="sidebar-header">
           <h1 className="app-logo">ResearchHub</h1>
-          <button
-            className="btn-primary btn-import"
-            onClick={() => void handleBrowseImport()}
-            disabled={busy}
-          >
-            + Import PDF
-          </button>
+          <div className="sidebar-import-actions">
+            <button
+              className="btn-primary btn-import"
+              onClick={() => void handleBrowseImport()}
+              disabled={busy}
+            >
+              + Import PDF
+            </button>
+	            <button
+	              className="btn-primary btn-import"
+	              onClick={openIdentifierImportModal}
+	              disabled={busy}
+	            >
+	              Import from arXiv
+            </button>
+          </div>
         </div>
 
         {status && <div className="status-banner">{status}</div>}
@@ -1388,7 +2021,7 @@ export default function App() {
               <span className="category-name">All Papers</span>
               <span className="category-count">{papers.length}</span>
             </div>
-            {categories.map((cat) => (
+            {sortedCategories.map((cat) => (
               <div
                 key={cat.id}
                 className={`category-item ${selectedCategoryId === cat.id ? "active" : ""}`}
@@ -1443,7 +2076,7 @@ export default function App() {
               ["library", "Library"],
               ["notebooks", "Notebooks"],
               ["search", "Search"],
-              ["discovery", "Discovery"],
+              ["explorer", "Explorer"],
               ["ai", "AI Assistant"],
             ] as [ViewMode, string][]
           ).map(([mode, label]) => (
@@ -1512,31 +2145,55 @@ export default function App() {
                         />
                       </div>
                     )}
-                  </div>
-                  <div className="paper-card-actions">
-                    <button
-                      className="btn-paper-action"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openPaperModal(paper);
-                      }}
-                      title="Edit paper"
-                    >
-                      ✎
-                    </button>
-                    <button
-                      className="btn-paper-action btn-paper-delete"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeletePaper(paper.id);
-                      }}
-                      title="Delete paper"
-                    >
-                      ×
-                    </button>
-                  </div>
-                </div>
-              ))}
+	                  </div>
+	                  <div className="paper-card-actions">
+	                    <div className="paper-card-action-row">
+	                      <button
+	                        className="btn-paper-action"
+	                        onClick={(e) => {
+	                          e.stopPropagation();
+	                          openPaperModal(paper);
+	                        }}
+	                        title="Edit paper"
+	                      >
+	                        ✎
+	                      </button>
+	                      <button
+	                        className="btn-paper-action btn-paper-delete"
+	                        onClick={(e) => {
+	                          e.stopPropagation();
+	                          void handleDeletePaper(paper.id);
+	                        }}
+	                        title="Delete paper"
+	                      >
+	                        ×
+	                      </button>
+	                    </div>
+	                    <div className="paper-card-action-row">
+	                      <button
+	                        className="btn-paper-action btn-paper-action-pill"
+	                        onClick={(e) => {
+	                          e.stopPropagation();
+	                          void handleCopyCitation(paper.id, "bibtex");
+	                        }}
+	                        title="Copy BibTeX citation"
+	                      >
+	                        Bib
+	                      </button>
+	                      <button
+	                        className="btn-paper-action btn-paper-action-pill"
+	                        onClick={(e) => {
+	                          e.stopPropagation();
+	                          void handleSaveCitationFile(paper.id, "ris");
+	                        }}
+	                        title="Save RIS citation"
+	                      >
+	                        RIS
+	                      </button>
+	                    </div>
+	                  </div>
+	                </div>
+	              ))}
             </div>
 
             <div
@@ -1548,7 +2205,7 @@ export default function App() {
             />
 
             <div className="library-reader-pane">
-              {selectedPaper && (paperPdfData || paperPdfBlobUrl || isPdfBusy) ? (
+              {selectedPaper && (paperPdfData || paperPdfBlobUrl || isPdfBusy || selectedPaper.externalUrl || selectedPaper.link) ? (
                 <div className="pdf-viewer">
                   <div className="pdf-toolbar">
                     <div className="pdf-page-indicator">
@@ -1556,79 +2213,137 @@ export default function App() {
                         ? "Loading PDF..."
                         : pdfPageCount > 0
                           ? `${pdfPageCount} pages · Scroll to read`
-                          : "Loading pages..."}
+                          : selectedPaper.localPath
+                            ? "Loading pages..."
+                            : "Metadata-only import"}
+                    </div>
+                    <div className="pdf-toolbar-controls">
+                      <button
+                        type="button"
+                        className="pdf-toolbar-button"
+                        onClick={() => adjustPdfZoom(-PDF_ZOOM_STEP)}
+                        disabled={!canAdjustPdfZoom || pdfZoomScale <= PDF_ZOOM_MIN}
+                        aria-label="Zoom out PDF"
+                      >
+                        -
+                      </button>
+                      <span className="pdf-zoom-label">{pdfZoomPercent}%</span>
+                      <button
+                        type="button"
+                        className="pdf-toolbar-button"
+                        onClick={() => adjustPdfZoom(PDF_ZOOM_STEP)}
+                        disabled={!canAdjustPdfZoom || pdfZoomScale >= PDF_ZOOM_MAX}
+                        aria-label="Zoom in PDF"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        className="pdf-toolbar-button"
+                        onClick={resetPdfZoom}
+                        disabled={!canAdjustPdfZoom || pdfZoomScale === 1}
+                      >
+                        Fit
+                      </button>
                     </div>
                   </div>
 
-                  <div className="pdf-canvas-shell" ref={pdfViewportRef}>
-                    <div className={`pdf-document-layer ${isPdfBusy ? "busy" : ""}`}>
-                      {(paperPdfData || paperPdfBlobUrl) ? (
-                        <Document
-                          key={`pdf-document-${pdfRenderEpoch}-${pdfFileVersion}-${pdfCompatibilityMode}`}
-                          file={
-                            pdfCompatibilityMode === "blob"
-                              ? paperPdfBlobUrl
-                              : { data: paperPdfData ?? new Uint8Array() }
-                          }
-                          options={PDF_RENDER_OPTIONS}
-                          loading={
-                            <div className="loader-center">
-                              <Spinner size="large" />
-                            </div>
-                          }
-                          onLoadSuccess={({ numPages }: { numPages: number }) => {
-                            setPdfPageCount(numPages);
-                            setIsPdfBusy(false);
-                          }}
-                          onLoadError={(error: Error) => {
-                            if (pdfCompatibilityMode === "data" && paperPdfBlobUrl) {
-                              setPdfCompatibilityMode("blob");
-                              setPdfFileVersion((current) => current + 1);
-                              return;
+                  <div className="pdf-reader-body">
+                    {(paperPdfData || paperPdfBlobUrl || isPdfBusy) ? (
+                    <div
+                      className="pdf-canvas-shell"
+                      ref={pdfViewportRef}
+                      onWheel={handlePdfViewportWheel}
+                    >
+                      <div className={`pdf-document-layer ${isPdfBusy ? "busy" : ""}`}>
+                        {(paperPdfData || paperPdfBlobUrl) ? (
+                          <Document
+                            key={`pdf-document-${pdfRenderEpoch}-${pdfFileVersion}-${pdfCompatibilityMode}`}
+                            file={
+                              pdfCompatibilityMode === "blob"
+                                ? paperPdfBlobUrl
+                                : { data: paperPdfData ?? new Uint8Array() }
                             }
-
-                            setIsPdfBusy(false);
-
-                            if (error.message.includes("Unexpected server response (0)")) {
-                              return;
+                            options={PDF_RENDER_OPTIONS}
+                            loading={
+                              <div className="loader-center">
+                                <Spinner size="large" />
+                              </div>
                             }
-                            setStatus(`Failed to render PDF: ${error.message}`);
-                          }}
-                          error={<p className="text-muted">Failed to render PDF document.</p>}
-                        >
-                          {isWindowResizing ? (
-                            <div className="pdf-resize-placeholder">
-                              <Spinner size="large" />
-                              <p className="text-muted">Resizing window...</p>
-                            </div>
-                          ) : (
-                            Array.from({ length: pdfPageCount }, (_unused, index) => (
-                              <Page
-                                key={`pdf-page-${index + 1}`}
-                                pageNumber={index + 1}
-                                width={pdfPageWidth}
-                                loading={
-                                  <div className="loader-center">
-                                    <Spinner size="large" />
-                                  </div>
-                                }
-                              />
-                            ))
-                          )}
-                        </Document>
-                      ) : (
-                        <div className="loader-center">
+                            onLoadSuccess={({ numPages }: { numPages: number }) => {
+                              setPdfPageCount(numPages);
+                              setIsPdfBusy(false);
+                            }}
+                            onLoadError={(error: Error) => {
+                              if (pdfCompatibilityMode === "data" && paperPdfBlobUrl) {
+                                setPdfCompatibilityMode("blob");
+                                setPdfFileVersion((current) => current + 1);
+                                return;
+                              }
+
+                              setIsPdfBusy(false);
+
+                              if (error.message.includes("Unexpected server response (0)")) {
+                                return;
+                              }
+                              setStatus(`Failed to render PDF: ${error.message}`);
+                            }}
+                            error={<p className="text-muted">Failed to render PDF document.</p>}
+                          >
+                            {isWindowResizing ? (
+                              <div className="pdf-resize-placeholder">
+                                <Spinner size="large" />
+                                <p className="text-muted">Resizing window...</p>
+                              </div>
+                            ) : (
+                              Array.from({ length: pdfPageCount }, (_unused, index) => (
+                                <Page
+                                  key={`pdf-page-${index + 1}`}
+                                  pageNumber={index + 1}
+                                  width={renderedPdfPageWidth}
+                                  loading={
+                                    <div className="loader-center">
+                                      <Spinner size="large" />
+                                    </div>
+                                  }
+                                />
+                              ))
+                            )}
+                          </Document>
+                        ) : (
+                          <div className="loader-center">
+                            <Spinner size="large" />
+                          </div>
+                        )}
+                      </div>
+
+                      {isPdfBusy && (
+                        <div className="pdf-loading-overlay">
                           <Spinner size="large" />
+                          <p className="text-muted">Opening selected article...</p>
                         </div>
                       )}
                     </div>
-
-                    {isPdfBusy && (
-                      <div className="pdf-loading-overlay">
-                        <Spinner size="large" />
-                        <p className="text-muted">Opening selected article...</p>
+                    ) : (
+                      <div className="metadata-reader-card">
+                        <h3>{selectedPaper.title}</h3>
+                        <p className="text-muted">{formatPaperSubtitle(selectedPaper)}</p>
+                        {selectedPaper.abstract && <p className="result-abstract">{selectedPaper.abstract}</p>}
+                        <div className="workspace-actions">
+                          {selectedPaper.link && (
+                            <button className="btn-primary" onClick={() => handleOpenExternal(selectedPaper.link!)}>
+                              Open Source
+                            </button>
+                          )}
+                          {selectedPaper.externalPdfUrl && (
+                            <button className="btn-secondary" onClick={() => handleOpenExternal(selectedPaper.externalPdfUrl!)}>
+                              Open PDF
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
+
                   </div>
                 </div>
               ) : (
@@ -1659,7 +2374,7 @@ export default function App() {
                 <button className="btn-icon" onClick={() => void handleCreateFolder()}>+</button>
               </div>
               <div className="folder-list">
-                {noteFolders.map((folder) => (
+                {sortedNoteFolders.map((folder) => (
                   <div
                     key={folder}
                     className={`folder-item ${selectedFolder === folder ? "active" : ""}`}
@@ -1688,7 +2403,7 @@ export default function App() {
                     </div>
                   </div>
                 ))}
-                {noteFolders.length === 0 && (
+                {sortedNoteFolders.length === 0 && (
                   <p className="text-muted">No folders yet</p>
                 )}
               </div>
@@ -1701,7 +2416,7 @@ export default function App() {
                   </div>
                   <div className="file-list">
                     {noteFilesLoading && <p className="text-muted">Loading notes...</p>}
-                    {noteFiles.map((file) => (
+                    {sortedNoteFiles.map((file) => (
                       <div
                         key={file}
                         className={`file-item ${selectedNote === file ? "active" : ""}`}
@@ -1747,7 +2462,8 @@ export default function App() {
                     <button
                       className="btn-secondary"
                       onClick={async () => {
-                        await window.researchAPI.saveNoteContent(
+                        await callResearchAPI(
+                          "saveNoteContent",
                           selectedFolder,
                           selectedNote,
                           noteContent
@@ -1773,10 +2489,89 @@ export default function App() {
                       <ReactMarkdown
                         remarkPlugins={[remarkGfm, remarkMath]}
                         rehypePlugins={[rehypeKatex]}
+                        components={{
+                          a: ({ href, children }) => {
+                            const value = href ?? "";
+                            if (value.startsWith("rh://paper/")) {
+                              const paperId = value.replace("rh://paper/", "");
+                              return (
+                                <button
+                                  className="internal-link-button"
+                                  onClick={() => openPaperFromResult(paperId)}
+                                >
+                                  {children}
+                                </button>
+                              );
+                            }
+
+                            if (value.startsWith("rh://note/")) {
+                              const [, folder, fileName] = value.match(/^rh:\/\/note\/([^/]+)\/(.+)$/) ?? [];
+                              if (folder && fileName) {
+                                return (
+                                  <button
+                                    className="internal-link-button"
+                                    onClick={() => openNoteFromResult(decodeURIComponent(folder), decodeURIComponent(fileName))}
+                                  >
+                                    {children}
+                                  </button>
+                                );
+                              }
+                            }
+
+                            return (
+                              <a href={value} onClick={(event) => {
+                                event.preventDefault();
+                                if (value) {
+                                  handleOpenExternal(value);
+                                }
+                              }}>
+                                {children}
+                              </a>
+                            );
+                          }
+                        }}
                       >
-                        {noteContent}
+                        {renderedNoteContent}
                       </ReactMarkdown>
                     </div>
+                    {(noteLinkGraph.links.length > 0 || noteLinkGraph.backlinks.length > 0) && (
+                      <div className="note-links-panel">
+                        {noteLinkGraph.links.length > 0 && (
+                          <div className="project-section">
+                            <h4>Links</h4>
+                            {noteLinkGraph.links.map((link) => (
+                              <button
+                                key={link.id}
+                                className="internal-link-chip"
+                                onClick={() => {
+                                  if (link.targetType === "paper" && link.paperId) {
+                                    openPaperFromResult(link.paperId);
+                                  } else if (link.folder && link.fileName) {
+                                    openNoteFromResult(link.folder, link.fileName);
+                                  }
+                                }}
+                              >
+                                {link.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {noteLinkGraph.backlinks.length > 0 && (
+                          <div className="project-section">
+                            <h4>Backlinks</h4>
+                            {noteLinkGraph.backlinks.map((link) => (
+                              <button
+                                key={link.id}
+                                className="internal-link-chip"
+                                onClick={() => openNoteFromResult(link.folder, link.fileName)}
+                              >
+                                {link.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1796,107 +2591,51 @@ export default function App() {
 
         {/* ── SEARCH ──────────────────────────────────────────────── */}
         {viewMode === "search" && (
-          <div className="search-view">
-            <div className="view-header">
-              <h2>Search Scholarly Papers</h2>
-              <p className="view-subtitle">Search across OpenAlex and Crossref databases</p>
-            </div>
-            <div className="search-box">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by title, author, keywords..."
-                onKeyDown={(e) => e.key === "Enter" && void runSearch()}
-              />
-              <button
-                className="btn-primary"
-                onClick={() => void runSearch()}
-                disabled={busy || !searchQuery.trim()}
-              >
-                {busy ? <Spinner size="small" /> : "Search"}
-              </button>
-            </div>
-            <div className="results-grid">
-              {searchResults.map((result) => (
-                <div key={result.id} className="result-card">
-                  <h3>{result.title}</h3>
-                  <p className="result-meta">
-                    {result.authors.join(", ")} · {result.year || "N/A"}
-                    {result.citationCount ? ` · ${result.citationCount} citations` : ""}
-                  </p>
-                  <span className="source-badge">{result.source}</span>
-                  {result.abstract && (
-                    <p className="result-abstract">{result.abstract.slice(0, 250)}...</p>
-                  )}
-                  {result.url && (
-                    <button
-                      className="btn-secondary"
-                      onClick={() => window.researchAPI.openExternal(result.url!)}
-                    >
-                      View Paper
-                    </button>
-                  )}
-                </div>
-              ))}
-              {!busy && searchResults.length === 0 && searchQuery && (
-                <div className="empty-state-inline">
-                  <p>Press Enter or click Search to find papers.</p>
-                </div>
-              )}
-            </div>
-          </div>
+          <KnowledgeSearchView
+            mode={searchMode}
+            setMode={setSearchMode}
+            query={searchMode === "discovery" ? discoveryTopic : searchQuery}
+            setQuery={(value) => {
+              if (searchMode === "discovery") {
+                setDiscoveryTopic(value);
+              } else {
+                setSearchQuery(value);
+              }
+            }}
+            busy={busy}
+            libraryResults={librarySearchResults}
+            scholarlyResults={searchResults}
+            discoveryResults={discoveryResults}
+            savedSearches={savedSearches}
+            duplicates={duplicates}
+            watchFolders={watchFolders}
+            onRunSearch={runSearch}
+            onSaveCurrentSearch={handleSaveCurrentSearch}
+            onRefreshSavedSearch={handleRefreshSavedSearch}
+            onDeleteSavedSearch={handleDeleteSavedSearch}
+            onOpenPaper={openPaperFromResult}
+            onOpenNote={openNoteFromResult}
+            onOpenExternal={handleOpenExternal}
+            onMergeDuplicate={handleMergeDuplicateGroup}
+            onAddWatchFolder={handleAddWatchFolder}
+            onRemoveWatchFolder={handleRemoveWatchFolder}
+            onImportIdentifier={handleImportIdentifier}
+            onCreateBackup={handleCreateBackup}
+            onRestoreBackup={handleRestoreBackup}
+          />
         )}
 
-        {/* ── DISCOVERY ───────────────────────────────────────────── */}
-        {viewMode === "discovery" && (
-          <div className="discovery-view">
-            <div className="view-header">
-              <h2>Discover New Research</h2>
-              <p className="view-subtitle">
-                Find trending and highly-cited papers on any topic
-              </p>
-            </div>
-            <div className="search-box">
-              <input
-                type="text"
-                value={discoveryTopic}
-                onChange={(e) => setDiscoveryTopic(e.target.value)}
-                placeholder="Enter a research topic..."
-                onKeyDown={(e) => e.key === "Enter" && void runDiscovery()}
-              />
-              <button
-                className="btn-primary"
-                onClick={() => void runDiscovery()}
-                disabled={busy}
-              >
-                {busy ? <Spinner size="small" /> : "Discover"}
-              </button>
-            </div>
-            <div className="results-grid">
-              {discoveryResults.map((item) => (
-                <div key={item.id} className="result-card">
-                  <h3>{item.title}</h3>
-                  <p className="result-meta">
-                    {item.authors.join(", ")} · {item.year || "N/A"}
-                    {item.citationCount ? ` · ${item.citationCount} citations` : ""}
-                  </p>
-                  <span className="topic-badge">{item.topic}</span>
-                  {item.abstract && (
-                    <p className="result-abstract">{item.abstract.slice(0, 250)}...</p>
-                  )}
-                  {item.url && (
-                    <button
-                      className="btn-secondary"
-                      onClick={() => window.researchAPI.openExternal(item.url!)}
-                    >
-                      View Paper
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
+        {/* ── EXPLORER ───────────────────────────────────────────── */}
+        {viewMode === "explorer" && (
+          <ExplorerView
+            papers={papers}
+            selectedPaperId={citationFocusPaperId}
+            setSelectedPaperId={handleSelectCitationFocus}
+            graph={citationGraph}
+            onRefresh={() => void refreshCitationGraph()}
+            onOpenExternal={handleOpenExternal}
+            onOpenPaper={openPaperFromResult}
+          />
         )}
 
         {/* ── AI ASSISTANT ────────────────────────────────────────── */}
@@ -1917,6 +2656,7 @@ export default function App() {
               <div className="ai-layout">
                 <div className="ai-paper-picker">
                   <h3>Context Papers</h3>
+                  <p className="text-muted">Select one paper for contextual Q&A or several papers for compare/synthesis workflows.</p>
                   <input
                     className="ai-paper-search"
                     type="text"
@@ -1928,9 +2668,17 @@ export default function App() {
                     {aiContextPapers.map((paper) => (
                       <button
                         key={paper.id}
-                        className={`ai-paper-item ${aiSelectedPaper?.id === paper.id ? "active" : ""}`}
-                        onClick={() => setAiSelectedPaperId(paper.id)}
+                        className={`ai-paper-item ${aiSelectedPaperIds.includes(paper.id) ? "active" : ""}`}
+                        onClick={() => {
+                          setAiSelectedPaperId(paper.id);
+                          setAiSelectedPaperIds((current) =>
+                            current.includes(paper.id)
+                              ? current.filter((id) => id !== paper.id)
+                              : [...current, paper.id]
+                          );
+                        }}
                       >
+                        <span className="multi-select-check">{aiSelectedPaperIds.includes(paper.id) ? "✓" : ""}</span>
                         <strong>{paper.title}</strong>
                         <span>{formatPaperSubtitle(paper)}</span>
                       </button>
@@ -1942,26 +2690,30 @@ export default function App() {
                 </div>
 
                 <div className="ai-content">
-                  {aiSelectedPaper ? (
+                  {aiSelectedPapers.length > 0 ? (
                     <div className="paper-context">
-                      <h3>{aiSelectedPaper.title}</h3>
-                      <p>{formatPaperSubtitle(aiSelectedPaper)}</p>
+                      <h3>{aiSelectedPapers.length === 1 ? aiSelectedPapers[0].title : `${aiSelectedPapers.length} papers selected`}</h3>
+                      <p>
+                        {aiSelectedPapers.length === 1
+                          ? formatPaperSubtitle(aiSelectedPapers[0])
+                          : "Use compare, agreement/disagreement, and literature review prompts across the selected set."}
+                      </p>
                     </div>
                   ) : (
                     <div className="paper-context">
-                      <h3>Select a context paper</h3>
-                      <p>Choose one from the list to ask contextual questions.</p>
+                      <h3>Select context papers</h3>
+                      <p>Choose one or more papers from the list to ask contextual questions.</p>
                     </div>
                   )}
 
                   <div className="quick-questions">
                     {[
                       ["Summarize the key findings in a short paragraph", "Summarize"],
-                      ["What is the main research question or hypothesis?", "Research Question"],
-                      ["What is the highlight contribution?", "Contribution"],
-                      ["Explain the methodology used in this paper", "Methodology"],
-                      ["What are the limitations of this study?", "Limitations"],
-                      ["What are the practical applications?", "Applications"],
+                      ["Compare the selected papers and explain their main differences in methodology, evidence, and conclusions.", "Compare"],
+                      ["Where do the selected papers agree and disagree? Highlight the strongest evidence on each side.", "Agree vs Disagree"],
+                      ["Draft a short literature review that synthesizes the selected papers into one coherent narrative.", "Lit Review"],
+                      ["What are the limitations of the selected paper or paper set?", "Limitations"],
+                      ["What practical applications emerge across these papers?", "Applications"],
                     ].map(([q, label]) => (
                       <button
                         key={label}
@@ -1977,7 +2729,7 @@ export default function App() {
                     className="ai-input"
                     value={aiQuestion}
                     onChange={(e) => setAiQuestion(e.target.value)}
-                    placeholder="Ask anything about the selected paper..."
+                    placeholder="Ask anything about the selected paper or selected paper set..."
                     rows={3}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void runAI();
@@ -1985,8 +2737,44 @@ export default function App() {
                   />
 
                   <div className="ai-controls">
+                    <select
+                      className="ai-select"
+                      value={aiSettings.provider}
+                      onChange={(e) => handleAIProviderChange(e.target.value as AIProvider)}
+                    >
+                      {AI_PROVIDER_OPTIONS.map((option) => (
+                        <option key={`ai-provider-inline-${option.id}`} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="ai-select"
+                      value={
+                        isCustomAIModel(aiSettings.provider, getSelectedAIModel(aiSettings))
+                          ? CUSTOM_MODEL_SENTINEL
+                          : getSelectedAIModel(aiSettings)
+                      }
+                      onChange={(e) => {
+                        const nextValue = e.target.value;
+                        if (nextValue === CUSTOM_MODEL_SENTINEL) {
+                          return;
+                        }
+                        handleAIModelChange(nextValue);
+                      }}
+                    >
+                      {renderModelOptions(aiSettings.provider)}
+                      <option value={CUSTOM_MODEL_SENTINEL}>Custom model...</option>
+                    </select>
+                    <input
+                      className="api-key-input ai-model-input"
+                      type="text"
+                      value={aiSettings.models[aiSettings.provider]}
+                      onChange={(e) => handleAIModelChange(e.target.value)}
+                      placeholder={getDefaultModel(aiSettings.provider)}
+                    />
                     <div className="ai-provider-hint">
-                      Provider: {AI_PROVIDER_OPTIONS.find((option) => option.id === aiSettings.provider)?.label} · Model: {aiSettings.model}
+                      Provider: {AI_PROVIDER_OPTIONS.find((option) => option.id === aiSettings.provider)?.label} · Model: {getSelectedAIModel(aiSettings)}
                     </div>
                     <button
                       className="btn-secondary"
@@ -1997,9 +2785,9 @@ export default function App() {
                     <button
                       className="btn-primary"
                       onClick={() => void runAI()}
-                      disabled={busy || !aiQuestion.trim() || !aiSelectedPaper}
+                      disabled={busy || !aiQuestion.trim() || aiSelectedPaperIds.length === 0}
                     >
-                      {busy ? <Spinner size="small" /> : "Ask AI"}
+                      {busy ? <Spinner size="small" /> : aiSelectedPaperIds.length > 1 ? "Run Cross-Paper AI" : "Ask AI"}
                     </button>
                   </div>
 
@@ -2049,7 +2837,7 @@ export default function App() {
               value={paperFormCategoryId}
               onChange={(e) => setPaperFormCategoryId(e.target.value)}
             >
-              {categories.map((category) => (
+              {sortedCategories.map((category) => (
                 <option key={category.id} value={category.id}>
                   {category.name}
                 </option>
@@ -2191,6 +2979,42 @@ export default function App() {
         </div>
       </Modal>
 
+      <Modal
+        isOpen={identifierImportModalOpen}
+        onClose={closeIdentifierImportModal}
+        title="Import from arXiv"
+      >
+        <div className="modal-form">
+          <p className="text-muted">
+            Paste an arXiv link or id. This uses the same quick-import flow as Search and also accepts DOI and direct PDF URLs.
+          </p>
+          <input
+            type="text"
+            value={identifierImportValue}
+            onChange={(e) => setIdentifierImportValue(e.target.value)}
+            placeholder="https://arxiv.org/abs/..., 2401.12345, 10.xxxx/..."
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && identifierImportValue.trim() && !busy) {
+                void submitIdentifierImportModal();
+              }
+            }}
+          />
+          <div className="modal-actions">
+            <button className="btn-secondary" onClick={closeIdentifierImportModal} disabled={busy}>
+              Cancel
+            </button>
+            <button
+              className="btn-primary"
+              onClick={() => void submitIdentifierImportModal()}
+              disabled={busy || !identifierImportValue.trim()}
+            >
+              {busy ? <Spinner size="small" /> : "Import"}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Category Modal */}
       <Modal
         isOpen={categoryModalOpen}
@@ -2262,15 +3086,37 @@ export default function App() {
           </label>
 
           <label>
-            <span>Model</span>
+            <span>Model Preset</span>
+            <select
+              value={
+                isCustomAIModel(aiSettings.provider, getSelectedAIModel(aiSettings))
+                  ? CUSTOM_MODEL_SENTINEL
+                  : getSelectedAIModel(aiSettings)
+              }
+              onChange={(e) => {
+                const nextValue = e.target.value;
+                if (nextValue === CUSTOM_MODEL_SENTINEL) {
+                  return;
+                }
+                handleAIModelChange(nextValue);
+              }}
+            >
+              {renderModelOptions(aiSettings.provider)}
+              <option value={CUSTOM_MODEL_SENTINEL}>Custom model...</option>
+            </select>
+          </label>
+
+          <label>
+            <span>Custom Model ID</span>
             <input
               type="text"
-              value={aiSettings.model}
+              value={aiSettings.models[aiSettings.provider]}
               onChange={(e) => handleAIModelChange(e.target.value)}
               placeholder={getDefaultModel(aiSettings.provider)}
             />
           </label>
 
+          <p className="text-muted">Each provider keeps its own saved model. Choose a preset to fill the field, or type any custom model id below.</p>
           <p className="text-muted">Configure API keys for the providers you want to use.</p>
 
           {AI_PROVIDER_OPTIONS.map((provider) => (

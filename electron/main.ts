@@ -1,10 +1,24 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell, Menu, clipboard } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { watch as watchFs, type FSWatcher } from "node:fs";
+import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from "node:crypto";
+import { gzipSync, gunzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import pdfParse from "pdf-parse";
 import { autoUpdater } from "electron-updater";
+import {
+  buildCitationGraph,
+  buildDuplicateGroups,
+  buildLibrarySearchResults,
+  buildNoteLinkGraph,
+  buildRisCitation,
+  type CitationGraph,
+  type DuplicateGroup,
+  type LibrarySearchMode,
+  type LibrarySearchResult,
+  type NoteLinkGraph
+} from "./knowledge";
 
 type Category = {
   id: string;
@@ -17,6 +31,9 @@ type PaperRecord = {
   id: string;
   sourcePath: string;
   localPath: string;
+  sourceType?: "pdf" | "doi" | "arxiv" | "url" | "metadata";
+  externalUrl?: string;
+  externalPdfUrl?: string;
   title: string;
   authors: string[];
   link?: string;
@@ -52,14 +69,71 @@ type SavedHighlight = {
   createdAt: string;
 };
 
+type ProjectTask = {
+  id: string;
+  title: string;
+  completed: boolean;
+  note?: string;
+  dueAt?: string;
+  linkedPaperIds: string[];
+  createdAt: string;
+};
+
+type ProjectRecord = {
+  id: string;
+  name: string;
+  description?: string;
+  color: string;
+  paperIds: string[];
+  noteLinks: Array<{
+    folder: string;
+    fileName: string;
+  }>;
+  tasks: ProjectTask[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+type SavedSearch = {
+  id: string;
+  name: string;
+  query: string;
+  mode: "library" | "semantic" | "scholarly" | "discovery";
+  alertCount: number;
+  lastRunAt?: string;
+  lastResultIds: string[];
+  createdAt: string;
+};
+
+type WatchFolderRecord = {
+  id: string;
+  folderPath: string;
+  active: boolean;
+  importedCount: number;
+  lastImportedAt?: string;
+  createdAt: string;
+};
+
 type StoreShape = {
   papers: PaperRecord[];
   categories: Category[];
   highlights: Record<string, SavedHighlight[]>;
+  projects: ProjectRecord[];
+  savedSearches: SavedSearch[];
+  watchFolders: WatchFolderRecord[];
 };
 
 const isDev = !app.isPackaged;
 let updateStatus = "Update check pending";
+const PROJECT_COLOR_PALETTE = [
+  "#0f766e",
+  "#2563eb",
+  "#dc2626",
+  "#7c3aed",
+  "#ca8a04",
+  "#059669"
+] as const;
+const watchFolderWatchers = new Map<string, FSWatcher>();
 
 type ScholarlyResult = {
   id: string;
@@ -85,6 +159,9 @@ type PaperPatch = {
   title?: string;
   authors?: string[];
   link?: string;
+  externalUrl?: string;
+  externalPdfUrl?: string;
+  sourceType?: PaperRecord["sourceType"];
   doi?: string;
   isbn?: string;
   year?: number;
@@ -232,6 +309,49 @@ async function saveNoteContent(folder: string, fileName: string, content: string
   await fs.writeFile(targetPath, content, "utf-8");
 }
 
+async function listAllNoteRecords(): Promise<Array<{
+  id: string;
+  folder: string;
+  fileName: string;
+  title: string;
+  content: string;
+}>> {
+  await ensureNotesRoot();
+  const folders = await listNoteFolders();
+  const records: Array<{
+    id: string;
+    folder: string;
+    fileName: string;
+    title: string;
+    content: string;
+  }> = [];
+
+  for (const folder of folders) {
+    const files = await listNoteFiles(folder);
+    for (const fileName of files) {
+      const content = await getNoteContent(folder, fileName);
+      records.push({
+        id: `${folder}/${fileName}`,
+        folder,
+        fileName,
+        title: fileName.replace(/\.md$/i, ""),
+        content
+      });
+    }
+  }
+
+  return records;
+}
+
+function extractHighlightText(highlight: SavedHighlight): string {
+  const content = highlight.content as
+    | { text?: string; image?: string; __snapshot?: string }
+    | undefined;
+  const commentText = highlight.comment?.text ?? "";
+  const bodyText = content?.text ?? content?.__snapshot ?? "";
+  return [bodyText, commentText].filter(Boolean).join("\n");
+}
+
 function getStorePath(): string {
   return path.join(getDataRoot(), "researchhub-data.json");
 }
@@ -264,11 +384,15 @@ async function repairMissingLocalPdfs(state: StoreShape): Promise<void> {
 
   let changed = false;
   for (const paper of state.papers) {
+    if (!paper.localPath) {
+      continue;
+    }
+
     if (await pathExists(paper.localPath)) {
       continue;
     }
 
-    if (!(await pathExists(paper.sourcePath))) {
+    if (!paper.sourcePath || !(await pathExists(paper.sourcePath))) {
       continue;
     }
 
@@ -367,6 +491,9 @@ async function readStore(): Promise<StoreShape> {
     // Migrate old papers without category to Uncategorized
     const papers = Array.isArray(parsed.papers) ? parsed.papers.map(paper => ({
       ...paper,
+      sourcePath: paper.sourcePath ?? "",
+      localPath: paper.localPath ?? "",
+      sourceType: paper.sourceType ?? "pdf",
       categoryId: paper.categoryId ?? UNCATEGORIZED_ID,
       abstract: paper.abstract ?? paper.summary,
       views: paper.views ?? 0,
@@ -377,7 +504,36 @@ async function readStore(): Promise<StoreShape> {
     return {
       papers,
       categories,
-      highlights: parsed.highlights ?? {}
+      highlights: parsed.highlights ?? {},
+      projects: Array.isArray(parsed.projects) ? parsed.projects.map((project, index) => ({
+        id: project.id ?? randomUUID(),
+        name: project.name ?? `Project ${index + 1}`,
+        description: project.description,
+        color: project.color ?? PROJECT_COLOR_PALETTE[index % PROJECT_COLOR_PALETTE.length],
+        paperIds: Array.isArray(project.paperIds) ? project.paperIds : [],
+        noteLinks: Array.isArray(project.noteLinks) ? project.noteLinks : [],
+        tasks: Array.isArray(project.tasks) ? project.tasks : [],
+        createdAt: project.createdAt ?? new Date().toISOString(),
+        updatedAt: project.updatedAt ?? project.createdAt ?? new Date().toISOString()
+      })) : [],
+      savedSearches: Array.isArray(parsed.savedSearches) ? parsed.savedSearches.map((search) => ({
+        id: search.id ?? randomUUID(),
+        name: search.name ?? search.query ?? "Saved Search",
+        query: search.query ?? "",
+        mode: search.mode ?? "library",
+        alertCount: search.alertCount ?? 0,
+        lastRunAt: search.lastRunAt,
+        lastResultIds: Array.isArray(search.lastResultIds) ? search.lastResultIds : [],
+        createdAt: search.createdAt ?? new Date().toISOString()
+      })) : [],
+      watchFolders: Array.isArray(parsed.watchFolders) ? parsed.watchFolders.map((watchFolder) => ({
+        id: watchFolder.id ?? randomUUID(),
+        folderPath: watchFolder.folderPath ?? "",
+        active: watchFolder.active ?? true,
+        importedCount: watchFolder.importedCount ?? 0,
+        lastImportedAt: watchFolder.lastImportedAt,
+        createdAt: watchFolder.createdAt ?? new Date().toISOString()
+      })) : []
     };
   } catch {
     return {
@@ -388,7 +544,10 @@ async function readStore(): Promise<StoreShape> {
         color: "#94a3b8",
         createdAt: new Date().toISOString()
       }],
-      highlights: {}
+      highlights: {},
+      projects: [],
+      savedSearches: [],
+      watchFolders: []
     };
   }
 }
@@ -406,62 +565,422 @@ async function writeStore(payload: StoreShape): Promise<void> {
   await writeOperation;
 }
 
+const AUTHOR_PARTICLES = new Set([
+  "al",
+  "bin",
+  "da",
+  "de",
+  "del",
+  "della",
+  "der",
+  "di",
+  "dos",
+  "du",
+  "la",
+  "le",
+  "van",
+  "von"
+]);
+
+const AFFILIATION_HINTS = [
+  "academy",
+  "center",
+  "centre",
+  "clinic",
+  "college",
+  "corporation",
+  "department",
+  "faculty",
+  "hospital",
+  "institute",
+  "laboratory",
+  "school",
+  "university"
+];
+
+function collapseWhitespace(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function dedupeValues(values: string[]): string[] {
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+
+  for (const value of values) {
+    const cleaned = collapseWhitespace(value);
+    const key = cleaned.toLowerCase();
+    if (!cleaned || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    deduped.push(cleaned);
+  }
+
+  return deduped;
+}
+
+function getFrontMatterText(text: string): string {
+  const pages = text
+    .split(/\f+/)
+    .map((page) => page.trim())
+    .filter((page) => page.length > 0);
+
+  if (pages.length > 0) {
+    return pages.slice(0, 2).join("\n");
+  }
+
+  return text.slice(0, 12000);
+}
+
+function getFrontMatterLines(text: string): string[] {
+  return getFrontMatterText(text)
+    .split("\n")
+    .map((line) => collapseWhitespace(line))
+    .filter((line) => line.length > 0)
+    .slice(0, 120);
+}
+
+function containsContactOrUrl(value: string): boolean {
+  return /\b\S+@\S+\b/.test(value) || /https?:\/\/\S+/i.test(value) || /\bwww\.\S+/i.test(value);
+}
+
+function isLikelySectionHeading(line: string): boolean {
+  const normalized = line.toLowerCase().replace(/^[\d.\s]+/, "");
+  return /^(abstract|acknowledg(?:e)?ments?|bibliography|contents|index terms|introduction|keywords?|references)\b/.test(normalized);
+}
+
+function isLikelyMetadataNoise(line: string): boolean {
+  const lowered = line.toLowerCase();
+  return (
+    /^\d+$/.test(line) ||
+    /^[ivxlcdm]+$/i.test(line) ||
+    lowered.includes("arxiv") ||
+    lowered.includes("copyright") ||
+    lowered.includes("doi:") ||
+    lowered.includes("issn") ||
+    lowered.includes("isbn") ||
+    lowered.includes("preprint") ||
+    lowered.includes("proceedings of") ||
+    lowered.includes("received ") ||
+    lowered.includes("accepted ") ||
+    lowered.includes("published ")
+  );
+}
+
+function isLikelyAffiliationLine(line: string): boolean {
+  const lowered = line.toLowerCase();
+  return containsContactOrUrl(line) || AFFILIATION_HINTS.some((token) => lowered.includes(token));
+}
+
+function isCapitalizedNameToken(token: string): boolean {
+  return /^\p{Lu}[\p{L}'`.-]*$/u.test(token) || /^\p{Lu}\.$/u.test(token);
+}
+
+function looksLikePersonName(candidate: string): boolean {
+  const cleaned = collapseWhitespace(candidate.replace(/(^|[\s,;])[*#\d\u2020\u2021\u00a7]+(?=$|[\s,;])/gu, "$1"));
+  if (!cleaned || cleaned.length < 5 || cleaned.length > 80) {
+    return false;
+  }
+
+  if (containsContactOrUrl(cleaned) || isLikelyAffiliationLine(cleaned)) {
+    return false;
+  }
+
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  if (tokens.length < 2 || tokens.length > 6) {
+    return false;
+  }
+
+  let capitalizedCount = 0;
+  for (const rawToken of tokens) {
+    const token = rawToken.replace(/^[([{]+|[)\]}.,:;]+$/g, "");
+    if (!token) {
+      continue;
+    }
+
+    const lowered = token.toLowerCase();
+    if (AUTHOR_PARTICLES.has(lowered)) {
+      continue;
+    }
+
+    if (!isCapitalizedNameToken(token)) {
+      return false;
+    }
+
+    capitalizedCount += 1;
+  }
+
+  return capitalizedCount >= 2;
+}
+
+function normalizeAuthorToken(token: string): string | undefined {
+  let cleaned = token
+    .replace(/\b\S+@\S+\b/g, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\bORCID\b[:\s0-9-]*/gi, " ")
+    .replace(/\([^)]*(corresponding author|equal contribution|contributed equally)[^)]*\)/gi, " ")
+    .replace(/(^|[\s,;])[*#\d\u2020\u2021\u00a7]+(?=$|[\s,;])/gu, "$1")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[,;:.\- ]+|[,;:.\- ]+$/g, "");
+
+  if (!cleaned) {
+    return undefined;
+  }
+
+  const commaParts = cleaned.split(",").map((part) => collapseWhitespace(part));
+  if (commaParts.length === 2 && commaParts.every((part) => part.length > 0)) {
+    cleaned = `${commaParts[1]} ${commaParts[0]}`;
+  }
+
+  cleaned = collapseWhitespace(cleaned);
+  return looksLikePersonName(cleaned) ? cleaned : undefined;
+}
+
+function extractPersonNamesFromText(text: string): string[] {
+  const normalized = text
+    .replace(/\r/g, "\n")
+    .replace(/[|•·]/g, ";");
+
+  const names: string[] = [];
+  const directSegments = normalized
+    .split(/;|\band\b|&|\n/gi)
+    .map((segment) => collapseWhitespace(segment))
+    .filter((segment) => segment.length > 0);
+
+  for (const segment of directSegments) {
+    const direct = normalizeAuthorToken(segment);
+    if (direct) {
+      names.push(direct);
+      continue;
+    }
+
+    const regexMatches = segment.match(/\b(?:\p{Lu}[\p{L}'`.-]*|\p{Lu}\.)(?:\s+(?:\p{Lu}[\p{L}'`.-]*|\p{Lu}\.|al|bin|da|de|del|della|der|di|dos|du|la|le|van|von)){1,5}\b/gu) ?? [];
+    for (const match of regexMatches) {
+      const parsed = normalizeAuthorToken(match);
+      if (parsed) {
+        names.push(parsed);
+      }
+    }
+  }
+
+  return dedupeValues(names).slice(0, 12);
+}
+
+function scoreTitleCandidate(candidate: string, index: number): number {
+  const cleaned = collapseWhitespace(candidate);
+  if (!cleaned) {
+    return Number.NEGATIVE_INFINITY;
+  }
+
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const letters = cleaned.match(/\p{L}/gu)?.length ?? 0;
+  const digits = cleaned.match(/\d/g)?.length ?? 0;
+  const alphaRatio = cleaned.length > 0 ? letters / cleaned.length : 0;
+  const digitRatio = cleaned.length > 0 ? digits / cleaned.length : 0;
+  const personNameCount = extractPersonNamesFromText(cleaned).length;
+
+  let score = 0;
+  if (cleaned.length >= 24 && cleaned.length <= 190) {
+    score += 24;
+  } else if (cleaned.length >= 12 && cleaned.length <= 220) {
+    score += 10;
+  } else {
+    score -= 18;
+  }
+
+  if (words.length >= 4 && words.length <= 24) {
+    score += 10;
+  } else {
+    score -= 8;
+  }
+
+  if (alphaRatio >= 0.65) {
+    score += 10;
+  }
+
+  if (digitRatio > 0.12) {
+    score -= 16;
+  }
+
+  if (cleaned.endsWith(".")) {
+    score -= 4;
+  }
+
+  if (/^[\d.\-]/.test(cleaned)) {
+    score -= 16;
+  }
+
+  if (containsContactOrUrl(cleaned)) {
+    score -= 40;
+  }
+
+  if (isLikelySectionHeading(cleaned)) {
+    score -= 42;
+  }
+
+  if (isLikelyMetadataNoise(cleaned)) {
+    score -= 32;
+  }
+
+  if (isLikelyAffiliationLine(cleaned)) {
+    score -= 36;
+  }
+
+  if (personNameCount >= 2) {
+    score -= 28;
+  }
+
+  score += Math.max(0, 18 - index * 2);
+  return score;
+}
+
+function extractTitleBlock(lines: string[]): { title?: string; endIndex: number } {
+  const boundaryIndex = lines.findIndex((line, index) => index > 0 && isLikelySectionHeading(line));
+  const limit = boundaryIndex === -1 ? Math.min(lines.length, 24) : Math.min(boundaryIndex, 24);
+
+  let bestTitle: string | undefined;
+  let bestEndIndex = -1;
+  let bestScore = Number.NEGATIVE_INFINITY;
+
+  for (let start = 0; start < limit; start += 1) {
+    if (isLikelyMetadataNoise(lines[start])) {
+      continue;
+    }
+
+    let candidate = "";
+    for (let end = start; end < Math.min(start + 3, limit); end += 1) {
+      const line = lines[end];
+      if (end > start && (isLikelySectionHeading(line) || isLikelyMetadataNoise(line) || containsContactOrUrl(line))) {
+        break;
+      }
+
+      candidate = candidate ? `${candidate} ${line}` : line;
+      const score = scoreTitleCandidate(candidate, start) + (end - start) * 2;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestTitle = candidate;
+        bestEndIndex = end;
+      }
+    }
+  }
+
+  if (!bestTitle || bestScore < 18) {
+    return { title: undefined, endIndex: -1 };
+  }
+
+  return {
+    title: collapseWhitespace(bestTitle).slice(0, 180),
+    endIndex: bestEndIndex
+  };
+}
+
+function extractAuthorLines(lines: string[], titleEndIndex: number): string[] {
+  const authorLines: string[] = [];
+  const startIndex = Math.max(titleEndIndex + 1, 0);
+
+  for (let index = startIndex; index < Math.min(lines.length, startIndex + 10); index += 1) {
+    const line = lines[index];
+    if (isLikelySectionHeading(line)) {
+      break;
+    }
+    authorLines.push(line);
+  }
+
+  return authorLines;
+}
+
+function extractAuthorsFromLines(lines: string[], titleEndIndex: number): string[] {
+  const authorLines = extractAuthorLines(lines, titleEndIndex);
+  const names: string[] = [];
+  let sawAuthorLine = false;
+
+  for (const line of authorLines) {
+    const extracted = extractPersonNamesFromText(line);
+    if (extracted.length > 0) {
+      names.push(...extracted);
+      sawAuthorLine = true;
+      continue;
+    }
+
+    if (sawAuthorLine && (isLikelyAffiliationLine(line) || isLikelyMetadataNoise(line) || line.length > 160)) {
+      break;
+    }
+  }
+
+  if (names.length > 0) {
+    return dedupeValues(names).slice(0, 12);
+  }
+
+  return extractPersonNamesFromText(authorLines.join("; ")).slice(0, 12);
+}
+
+function extractAbstractFromLines(lines: string[]): string | undefined {
+  const abstractIndex = lines.findIndex((line) => line.toLowerCase().startsWith("abstract"));
+  if (abstractIndex === -1) {
+    return undefined;
+  }
+
+  const abstractLines: string[] = [];
+  for (let index = abstractIndex; index < lines.length; index += 1) {
+    const currentLine = index === abstractIndex
+      ? lines[index].replace(/^abstract\s*[:\-]?\s*/i, "")
+      : lines[index];
+
+    if (index > abstractIndex && /^(keywords?|index terms|introduction|[1i]\.?\s+introduction)\b/i.test(currentLine.toLowerCase())) {
+      break;
+    }
+
+    abstractLines.push(currentLine);
+    if (abstractLines.join(" ").length >= 900) {
+      break;
+    }
+  }
+
+  const abstract = collapseWhitespace(abstractLines.join(" ")).slice(0, 900);
+  return abstract || undefined;
+}
+
+function chooseBestTitle(metadataTitle: string | undefined, extractedTitle: string | undefined, fallbackText: string): string {
+  const normalizedMetadataTitle = collapseWhitespace(metadataTitle ?? "");
+  const normalizedExtractedTitle = collapseWhitespace(extractedTitle ?? "");
+  const metadataScore = normalizedMetadataTitle ? scoreTitleCandidate(normalizedMetadataTitle, 0) : Number.NEGATIVE_INFINITY;
+  const extractedScore = normalizedExtractedTitle ? scoreTitleCandidate(normalizedExtractedTitle, 0) + 4 : Number.NEGATIVE_INFINITY;
+
+  if (extractedScore >= metadataScore && normalizedExtractedTitle) {
+    return normalizeTitle(normalizedExtractedTitle, fallbackText);
+  }
+
+  return normalizeTitle(normalizedMetadataTitle || normalizedExtractedTitle, fallbackText);
+}
+
+function mergeAuthors(primary: string[], secondary: string[]): string[] {
+  return dedupeValues([...primary, ...secondary]).slice(0, 12);
+}
+
 function normalizeTitle(candidate: string | undefined, fallbackText: string): string {
-  const cleaned = (candidate ?? "").replace(/\s+/g, " ").trim();
+  const cleaned = collapseWhitespace(candidate ?? "");
   if (!cleaned || cleaned.toLowerCase() === "untitled") {
-    const firstMeaningful = fallbackText
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line.length > 20 && !line.toLowerCase().startsWith("abstract"));
+    const firstMeaningful = getFrontMatterLines(fallbackText).find(
+      (line, index) => scoreTitleCandidate(line, index) > 12
+    );
     return firstMeaningful?.slice(0, 180) ?? "Untitled Paper";
   }
   return cleaned.slice(0, 180);
 }
 
 function extractFromFirstPageText(text: string): { title?: string; authors: string[]; abstract?: string; year?: number } {
-  const lines = text
-    .split("\n")
-    .map((line) => line.replace(/\s+/g, " ").trim())
-    .filter((line) => line.length > 0)
-    .slice(0, 80);
-
-  const titleLine = lines.find(
-    (line) =>
-      line.length > 12 &&
-      line.length < 180 &&
-      !/^\d+$/.test(line) &&
-      !line.toLowerCase().startsWith("abstract") &&
-      !line.toLowerCase().startsWith("keywords")
-  );
-
-  const title = titleLine;
-
-  const titleIndex = title ? lines.indexOf(title) : -1;
-  const candidateAuthorLines = lines.slice(Math.max(titleIndex + 1, 0), Math.max(titleIndex + 7, 6));
-  const authorLine = candidateAuthorLines.find(
-    (line) =>
-      (line.includes(",") || /\band\b/i.test(line)) &&
-      !line.toLowerCase().includes("university") &&
-      !line.toLowerCase().includes("department")
-  );
-
-  const authors = normalizeAuthors(authorLine);
-
-  let abstract = "";
-  const abstractIndex = lines.findIndex((line) => line.toLowerCase().startsWith("abstract"));
-  if (abstractIndex !== -1) {
-    abstract = lines
-      .slice(abstractIndex, abstractIndex + 8)
-      .join(" ")
-      .replace(/^abstract\s*[:\-]?\s*/i, "")
-      .slice(0, 900);
-  }
+  const lines = getFrontMatterLines(text);
+  const titleBlock = extractTitleBlock(lines);
+  const authors = extractAuthorsFromLines(lines, titleBlock.endIndex);
+  const abstract = extractAbstractFromLines(lines);
 
   return {
-    title,
+    title: titleBlock.title,
     authors,
-    abstract: abstract || undefined,
-    year: extractYear(lines.slice(0, 40).join("\n"))
+    abstract,
+    year: extractYear(getFrontMatterText(text))
   };
 }
 
@@ -470,11 +989,7 @@ function normalizeAuthors(candidate: string | undefined): string[] {
     return [];
   }
 
-  return candidate
-    .split(/[,;]|\band\b/i)
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0)
-    .slice(0, 12);
+  return extractPersonNamesFromText(candidate);
 }
 
 function normalizeDoi(candidate: string | undefined): string | undefined {
@@ -733,28 +1248,84 @@ async function fetchBibtexFromDoi(doi?: string): Promise<string | undefined> {
   }
 
   try {
-    const response = await fetch(
-      `https://api.crossref.org/works/${encodeURIComponent(normalizedDoi)}/transform/application/x-bibtex`,
-      {
+    const responses = await Promise.allSettled([
+      fetch(`https://doi.org/${encodeURIComponent(normalizedDoi)}`, {
+        headers: {
+          Accept: "application/x-bibtex; charset=utf-8"
+        },
+        redirect: "follow"
+      }),
+      fetch(`https://api.crossref.org/works/${encodeURIComponent(normalizedDoi)}/transform/application/x-bibtex`, {
         headers: {
           Accept: "application/x-bibtex"
         }
+      })
+    ]);
+
+    for (const response of responses) {
+      if (response.status !== "fulfilled" || !response.value.ok) {
+        continue;
       }
-    );
 
-    if (!response.ok) {
-      return undefined;
+      const bibtex = (await response.value.text()).trim();
+      if (bibtex.startsWith("@")) {
+        return bibtex;
+      }
     }
-
-    const bibtex = (await response.text()).trim();
-    if (!bibtex.startsWith("@")) {
-      return undefined;
-    }
-
-    return bibtex;
   } catch {
     return undefined;
   }
+
+  return undefined;
+}
+
+function buildArxivBibtexCitation(arxivId: string, metadata: {
+  title: string;
+  authors: string[];
+  year?: number;
+  link?: string;
+  doi?: string;
+  primaryClass?: string;
+  journalReference?: string;
+}): string | undefined {
+  const title = sanitizeSingleLineField(metadata.title);
+  if (!title) {
+    return undefined;
+  }
+
+  const lines: string[] = [];
+  lines.push(`@misc{${createBibtexKey(title, metadata.authors, metadata.year)},`);
+  lines.push(`  title = {${escapeBibtexValue(title)}},`);
+
+  if (metadata.authors.length > 0) {
+    lines.push(`  author = {${escapeBibtexValue(metadata.authors.join(" and "))}},`);
+  }
+
+  if (metadata.year) {
+    lines.push(`  year = {${metadata.year}},`);
+  }
+
+  lines.push(`  eprint = {${escapeBibtexValue(arxivId)}},`);
+  lines.push("  archivePrefix = {arXiv},");
+
+  if (metadata.primaryClass) {
+    lines.push(`  primaryClass = {${escapeBibtexValue(metadata.primaryClass)}},`);
+  }
+
+  if (metadata.doi) {
+    lines.push(`  doi = {${escapeBibtexValue(metadata.doi)}},`);
+  }
+
+  if (metadata.link) {
+    lines.push(`  url = {${escapeBibtexValue(metadata.link)}},`);
+  }
+
+  if (metadata.journalReference) {
+    lines.push(`  note = {${escapeBibtexValue(metadata.journalReference)}},`);
+  }
+
+  lines.push("}");
+  return lines.join("\n");
 }
 
 async function parsePdfMetadata(sourcePath: string): Promise<Omit<PaperRecord, "id" | "localPath" | "sourcePath" | "importedAt" | "categoryId" | "views" | "timeSpentSeconds" | "lastOpenedAt" | "readingProgress">> {
@@ -778,7 +1349,7 @@ async function parsePdfMetadata(sourcePath: string): Promise<Omit<PaperRecord, "
   }
 
   const extracted = extractFromFirstPageText(text);
-  const title = normalizeTitle(info.Title ?? extracted.title, text);
+  const title = chooseBestTitle(info.Title, extracted.title, text);
   const authors = normalizeAuthors(info.Author);
   const doi = normalizeDoi(extractDoi(`${text}\n${info.Subject ?? ""}\n${info.DOI ?? ""}`));
   const referenceEstimate = estimateReferenceCount(text);
@@ -787,9 +1358,7 @@ async function parsePdfMetadata(sourcePath: string): Promise<Omit<PaperRecord, "
 
   const finalAuthors = crossref.authors?.length
     ? crossref.authors
-    : authors.length
-      ? authors
-      : extracted.authors;
+    : mergeAuthors(authors, extracted.authors);
 
   const finalTitle = normalizeTitle(crossref.title ?? title, text);
   const finalDoi = normalizeDoi(crossref.doi ?? doi);
@@ -865,7 +1434,7 @@ function fallbackMetadataUnavailable(): Omit<PaperRecord, "id" | "localPath" | "
 function withPdfUrl(paper: PaperRecord) {
   return {
     ...paper,
-    pdfUrl: pathToFileURL(paper.localPath).toString()
+    pdfUrl: paper.localPath ? pathToFileURL(paper.localPath).toString() : ""
   };
 }
 
@@ -984,6 +1553,1204 @@ async function discoveryFeed(topic: string): Promise<DiscoveryItem[]> {
   }));
 }
 
+async function searchLibrary(query: string, mode: LibrarySearchMode = "fulltext"): Promise<LibrarySearchResult[]> {
+  const state = await readStore();
+  const notes = await listAllNoteRecords();
+  const highlights = Object.entries(state.highlights).flatMap(([paperId, items]) =>
+    items.map((item) => ({
+      paperId,
+      text: extractHighlightText(item)
+    }))
+  );
+
+  return buildLibrarySearchResults(
+    query,
+    state.papers,
+    notes,
+    highlights,
+    mode
+  );
+}
+
+async function listDuplicateGroups(): Promise<DuplicateGroup[]> {
+  const state = await readStore();
+  return buildDuplicateGroups(state.papers);
+}
+
+function mergeHighlightLists(current: SavedHighlight[], incoming: SavedHighlight[]): SavedHighlight[] {
+  const byId = new Map<string, SavedHighlight>();
+  for (const item of [...current, ...incoming]) {
+    byId.set(item.id, item);
+  }
+  return [...byId.values()].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+}
+
+async function mergeDuplicateGroup(
+  canonicalPaperId: string,
+  duplicatePaperIds: string[],
+  patch?: PaperPatch
+) {
+  const state = await readStore();
+  const duplicateSet = new Set(duplicatePaperIds.filter((paperId) => paperId !== canonicalPaperId));
+  const canonical = state.papers.find((paper) => paper.id === canonicalPaperId);
+  if (!canonical) {
+    throw new Error("Canonical paper not found.");
+  }
+
+  const duplicates = state.papers.filter((paper) => duplicateSet.has(paper.id));
+  if (!duplicates.length) {
+    return withPdfUrl(canonical);
+  }
+
+  const suggested = buildDuplicateGroups([canonical, ...duplicates])
+    .find((group) => group.paperIds.includes(canonicalPaperId))
+    ?.suggestion;
+
+  const merged: PaperRecord = {
+    ...canonical,
+    title: patch?.title ?? suggested?.title ?? canonical.title,
+    authors: patch?.authors ?? suggested?.authors ?? canonical.authors,
+    doi: patch?.doi ?? suggested?.doi ?? canonical.doi,
+    year: patch?.year ?? suggested?.year ?? canonical.year,
+    abstract: patch?.abstract ?? suggested?.abstract ?? canonical.abstract,
+    summary: patch?.summary ?? patch?.abstract ?? suggested?.abstract ?? canonical.summary,
+    link: patch?.link ?? suggested?.link ?? canonical.link,
+    publisher: patch?.publisher ?? suggested?.publisher ?? canonical.publisher,
+    catalogue: patch?.catalogue ?? suggested?.catalogue ?? canonical.catalogue,
+    citationBibtex: patch?.citationBibtex ?? suggested?.citationBibtex ?? canonical.citationBibtex,
+    views: canonical.views + duplicates.reduce((sum, paper) => sum + paper.views, 0),
+    timeSpentSeconds: canonical.timeSpentSeconds + duplicates.reduce((sum, paper) => sum + paper.timeSpentSeconds, 0),
+    readingProgress: Math.max(canonical.readingProgress, ...duplicates.map((paper) => paper.readingProgress)),
+    referenceEstimate: Math.max(canonical.referenceEstimate, ...duplicates.map((paper) => paper.referenceEstimate))
+  };
+
+  for (const duplicate of duplicates) {
+    const mergedHighlights = mergeHighlightLists(
+      state.highlights[canonicalPaperId] ?? [],
+      state.highlights[duplicate.id] ?? []
+    );
+    state.highlights[canonicalPaperId] = mergedHighlights;
+    delete state.highlights[duplicate.id];
+
+    try {
+      if (duplicate.localPath && duplicate.localPath !== canonical.localPath) {
+        await fs.rm(duplicate.localPath, { force: true });
+      }
+    } catch {
+      // Ignore missing duplicate files during merge cleanup.
+    }
+  }
+
+  state.projects = state.projects.map((project) => ({
+    ...project,
+    paperIds: Array.from(new Set(project.paperIds.map((paperId) =>
+      duplicateSet.has(paperId) ? canonicalPaperId : paperId
+    )))
+  }));
+
+  state.papers = state.papers
+    .filter((paper) => !duplicateSet.has(paper.id))
+    .map((paper) => paper.id === canonicalPaperId ? merged : paper);
+
+  await writeStore(state);
+  return withPdfUrl(merged);
+}
+
+async function getCitationGraph(paperId: string): Promise<CitationGraph> {
+  const state = await readStore();
+  return buildCitationGraph(state.papers, paperId);
+}
+
+async function getNoteLinkGraph(folder: string, fileName: string): Promise<NoteLinkGraph> {
+  const notes = await listAllNoteRecords();
+  const current = notes.find((note) => note.folder === folder && note.fileName === fileName);
+  if (!current) {
+    return { links: [], backlinks: [] };
+  }
+
+  const state = await readStore();
+  return buildNoteLinkGraph(folder, fileName, current.content, notes, state.papers);
+}
+
+function paperToBibtex(paper: PaperRecord): string {
+  return paper.citationBibtex
+    ?? buildBibtexCitation({
+      title: paper.title,
+      authors: paper.authors,
+      year: paper.year,
+      link: paper.link,
+      doi: paper.doi,
+      isbn: paper.isbn,
+      publisher: paper.publisher,
+      catalogue: paper.catalogue,
+      issue: paper.issue,
+      pages: paper.pages,
+      series: paper.series
+    })
+    ?? `@misc{${createHash("sha1").update(paper.title).digest("hex").slice(0, 12)},\n  title = {${paper.title}}\n}`;
+}
+
+async function exportCitations(paperIds: string[], format: "bibtex" | "ris"): Promise<string> {
+  const state = await readStore();
+  const selected = state.papers.filter((paper) => paperIds.includes(paper.id));
+  if (!selected.length) {
+    throw new Error("Select at least one paper to export.");
+  }
+
+  return format === "bibtex"
+    ? selected.map((paper) => paperToBibtex(paper)).join("\n\n")
+    : selected.map((paper) => buildRisCitation(paper)).join("\n\n");
+}
+
+async function saveCitationsToFile(paperIds: string[], format: "bibtex" | "ris"): Promise<string | null> {
+  const content = await exportCitations(paperIds, format);
+  const result = await dialog.showSaveDialog({
+    title: "Save citations",
+    defaultPath: `researchhub-citations.${format === "bibtex" ? "bib" : "ris"}`,
+    filters: [
+      {
+        name: format === "bibtex" ? "BibTeX" : "RIS",
+        extensions: [format === "bibtex" ? "bib" : "ris"]
+      }
+    ]
+  });
+
+  if (result.canceled || !result.filePath) {
+    return null;
+  }
+
+  await fs.writeFile(result.filePath, content, "utf-8");
+  return result.filePath;
+}
+
+async function copyText(text: string): Promise<void> {
+  clipboard.writeText(text);
+}
+
+async function listProjects() {
+  const state = await readStore();
+  return state.projects;
+}
+
+async function createProject(name: string, description?: string) {
+  const state = await readStore();
+  const trimmedName = name.trim();
+  if (!trimmedName) {
+    throw new Error("Project name cannot be empty.");
+  }
+
+  state.projects.unshift({
+    id: randomUUID(),
+    name: trimmedName,
+    description: description?.trim() || undefined,
+    color: PROJECT_COLOR_PALETTE[state.projects.length % PROJECT_COLOR_PALETTE.length],
+    paperIds: [],
+    noteLinks: [],
+    tasks: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  });
+  await writeStore(state);
+  return state.projects;
+}
+
+async function updateProject(projectId: string, patch: Partial<ProjectRecord>) {
+  const state = await readStore();
+  state.projects = state.projects.map((project) => project.id === projectId ? {
+    ...project,
+    ...patch,
+    updatedAt: new Date().toISOString()
+  } : project);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function deleteProject(projectId: string) {
+  const state = await readStore();
+  state.projects = state.projects.filter((project) => project.id !== projectId);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function addPaperToProject(projectId: string, paperId: string) {
+  const state = await readStore();
+  state.projects = state.projects.map((project) => project.id === projectId ? {
+    ...project,
+    paperIds: Array.from(new Set([...project.paperIds, paperId])),
+    updatedAt: new Date().toISOString()
+  } : project);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function removePaperFromProject(projectId: string, paperId: string) {
+  const state = await readStore();
+  state.projects = state.projects.map((project) => project.id === projectId ? {
+    ...project,
+    paperIds: project.paperIds.filter((id) => id !== paperId),
+    tasks: project.tasks.map((task) => ({
+      ...task,
+      linkedPaperIds: task.linkedPaperIds.filter((id) => id !== paperId)
+    })),
+    updatedAt: new Date().toISOString()
+  } : project);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function addNoteToProject(projectId: string, folder: string, fileName: string) {
+  const state = await readStore();
+  state.projects = state.projects.map((project) => project.id === projectId ? {
+    ...project,
+    noteLinks: project.noteLinks.some((link) => link.folder === folder && link.fileName === fileName)
+      ? project.noteLinks
+      : [...project.noteLinks, { folder, fileName }],
+    updatedAt: new Date().toISOString()
+  } : project);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function removeNoteFromProject(projectId: string, folder: string, fileName: string) {
+  const state = await readStore();
+  state.projects = state.projects.map((project) => project.id === projectId ? {
+    ...project,
+    noteLinks: project.noteLinks.filter((link) => !(link.folder === folder && link.fileName === fileName)),
+    updatedAt: new Date().toISOString()
+  } : project);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function createProjectTask(projectId: string, title: string, linkedPaperIds: string[] = [], dueAt?: string) {
+  const state = await readStore();
+  state.projects = state.projects.map((project) => project.id === projectId ? {
+    ...project,
+    tasks: [{
+      id: randomUUID(),
+      title: title.trim(),
+      completed: false,
+      linkedPaperIds,
+      dueAt,
+      createdAt: new Date().toISOString()
+    }, ...project.tasks],
+    updatedAt: new Date().toISOString()
+  } : project);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function updateProjectTask(projectId: string, taskId: string, patch: Partial<ProjectTask>) {
+  const state = await readStore();
+  state.projects = state.projects.map((project) => project.id === projectId ? {
+    ...project,
+    tasks: project.tasks.map((task) => task.id === taskId ? {
+      ...task,
+      ...patch
+    } : task),
+    updatedAt: new Date().toISOString()
+  } : project);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function deleteProjectTask(projectId: string, taskId: string) {
+  const state = await readStore();
+  state.projects = state.projects.map((project) => project.id === projectId ? {
+    ...project,
+    tasks: project.tasks.filter((task) => task.id !== taskId),
+    updatedAt: new Date().toISOString()
+  } : project);
+  await writeStore(state);
+  return state.projects;
+}
+
+async function listSavedSearches() {
+  const state = await readStore();
+  return state.savedSearches;
+}
+
+async function runSavedSearch(search: SavedSearch): Promise<string[]> {
+  switch (search.mode) {
+    case "library":
+      return (await searchLibrary(search.query, "fulltext")).map((result) => result.id);
+    case "semantic":
+      return (await searchLibrary(search.query, "semantic")).map((result) => result.id);
+    case "scholarly":
+      return (await searchScholarly(search.query)).map((result) => result.id);
+    case "discovery":
+      return (await discoveryFeed(search.query)).map((result) => result.id);
+    default:
+      return [];
+  }
+}
+
+async function createSavedSearch(name: string, query: string, mode: SavedSearch["mode"]) {
+  const state = await readStore();
+  state.savedSearches.unshift({
+    id: randomUUID(),
+    name: name.trim() || query.trim(),
+    query: query.trim(),
+    mode,
+    alertCount: 0,
+    lastResultIds: [],
+    createdAt: new Date().toISOString()
+  });
+  await writeStore(state);
+  return state.savedSearches;
+}
+
+async function refreshSavedSearch(savedSearchId: string) {
+  const state = await readStore();
+  const nextSavedSearches: SavedSearch[] = [];
+
+  for (const savedSearch of state.savedSearches) {
+    if (savedSearch.id !== savedSearchId) {
+      nextSavedSearches.push(savedSearch);
+      continue;
+    }
+
+    const resultIds = await runSavedSearch(savedSearch);
+    const previous = new Set(savedSearch.lastResultIds);
+    const alertCount = resultIds.filter((resultId) => !previous.has(resultId)).length;
+
+    nextSavedSearches.push({
+      ...savedSearch,
+      alertCount,
+      lastResultIds: resultIds,
+      lastRunAt: new Date().toISOString()
+    });
+  }
+
+  state.savedSearches = nextSavedSearches;
+  await writeStore(state);
+  return state.savedSearches;
+}
+
+async function deleteSavedSearch(savedSearchId: string) {
+  const state = await readStore();
+  state.savedSearches = state.savedSearches.filter((savedSearch) => savedSearch.id !== savedSearchId);
+  await writeStore(state);
+  return state.savedSearches;
+}
+
+async function listWatchFolders() {
+  const state = await readStore();
+  return state.watchFolders;
+}
+
+async function pickFolder(): Promise<string | null> {
+  const result = await dialog.showOpenDialog({
+    properties: ["openDirectory"]
+  });
+  return result.canceled ? null : result.filePaths[0] ?? null;
+}
+
+async function importExistingPdfsFromFolder(watchFolderId: string) {
+  const state = await readStore();
+  const watchFolder = state.watchFolders.find((entry) => entry.id === watchFolderId);
+  if (!watchFolder || !watchFolder.active) {
+    return;
+  }
+
+  const entries = await fs.readdir(watchFolder.folderPath, { withFileTypes: true }).catch(() => []);
+  let importedCount = 0;
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".pdf")) {
+      continue;
+    }
+
+    const fullPath = path.join(watchFolder.folderPath, entry.name);
+    const existed = state.papers.some((paper) => path.resolve(paper.sourcePath) === path.resolve(fullPath));
+    await importPdf(fullPath);
+    if (!existed) {
+      importedCount += 1;
+    }
+  }
+
+  if (!importedCount) {
+    return;
+  }
+
+  const latestState = await readStore();
+  latestState.watchFolders = latestState.watchFolders.map((entry) => entry.id === watchFolderId ? {
+    ...entry,
+    importedCount: entry.importedCount + importedCount,
+    lastImportedAt: new Date().toISOString()
+  } : entry);
+  await writeStore(latestState);
+  mainWindow?.webContents.send("papers-updated");
+}
+
+async function syncWatchFolders() {
+  const state = await readStore();
+  const activeIds = new Set(state.watchFolders.filter((entry) => entry.active).map((entry) => entry.id));
+
+  for (const [watcherId, watcher] of watchFolderWatchers.entries()) {
+    if (activeIds.has(watcherId)) {
+      continue;
+    }
+
+    watcher.close();
+    watchFolderWatchers.delete(watcherId);
+  }
+
+  for (const entry of state.watchFolders.filter((watchFolder) => watchFolder.active)) {
+    if (watchFolderWatchers.has(entry.id)) {
+      continue;
+    }
+
+    try {
+      const watcher = watchFs(entry.folderPath, () => {
+        void importExistingPdfsFromFolder(entry.id);
+      });
+      watchFolderWatchers.set(entry.id, watcher);
+    } catch {
+      // Ignore unavailable folders; the record remains so the user can fix it.
+    }
+  }
+}
+
+async function addWatchFolder(folderPath: string) {
+  const state = await readStore();
+  const normalizedPath = path.resolve(folderPath);
+  if (!normalizedPath) {
+    throw new Error("Folder path is required.");
+  }
+
+  if (state.watchFolders.some((entry) => path.resolve(entry.folderPath) === normalizedPath)) {
+    return state.watchFolders;
+  }
+
+  state.watchFolders.push({
+    id: randomUUID(),
+    folderPath: normalizedPath,
+    active: true,
+    importedCount: 0,
+    createdAt: new Date().toISOString()
+  });
+  await writeStore(state);
+  await syncWatchFolders();
+  await importExistingPdfsFromFolder(state.watchFolders[state.watchFolders.length - 1].id);
+  return (await readStore()).watchFolders;
+}
+
+async function removeWatchFolder(watchFolderId: string) {
+  const state = await readStore();
+  state.watchFolders = state.watchFolders.filter((entry) => entry.id !== watchFolderId);
+  await writeStore(state);
+
+  const watcher = watchFolderWatchers.get(watchFolderId);
+  if (watcher) {
+    watcher.close();
+    watchFolderWatchers.delete(watchFolderId);
+  }
+
+  return state.watchFolders;
+}
+
+type BackupPayload = {
+  version: 1;
+  createdAt: string;
+  store: StoreShape;
+  notes: Array<{
+    folder: string;
+    fileName: string;
+    content: string;
+  }>;
+  pdfs: Array<{
+    paperId: string;
+    contentBase64: string;
+  }>;
+};
+
+async function buildBackupPayload(): Promise<BackupPayload> {
+  const store = await readStore();
+  const notes = await listAllNoteRecords();
+  const pdfs: BackupPayload["pdfs"] = [];
+
+  for (const paper of store.papers) {
+    if (!paper.localPath || !(await pathExists(paper.localPath))) {
+      continue;
+    }
+
+    const pdfBuffer = await fs.readFile(paper.localPath);
+    pdfs.push({
+      paperId: paper.id,
+      contentBase64: pdfBuffer.toString("base64")
+    });
+  }
+
+  return {
+    version: 1,
+    createdAt: new Date().toISOString(),
+    store,
+    notes: notes.map((note) => ({
+      folder: note.folder,
+      fileName: note.fileName,
+      content: note.content
+    })),
+    pdfs
+  };
+}
+
+function encryptBackupPayload(buffer: Buffer, passphrase?: string): Buffer {
+  if (!passphrase) {
+    return Buffer.concat([Buffer.from("RHB0"), buffer]);
+  }
+
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+  const key = scryptSync(passphrase, salt, 32);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(buffer), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([Buffer.from("RHB1"), salt, iv, tag, encrypted]);
+}
+
+function decryptBackupPayload(buffer: Buffer, passphrase?: string): Buffer {
+  const header = buffer.subarray(0, 4).toString("utf-8");
+  if (header === "RHB0") {
+    return buffer.subarray(4);
+  }
+
+  if (header !== "RHB1") {
+    throw new Error("Unsupported backup format.");
+  }
+
+  if (!passphrase) {
+    throw new Error("This backup is encrypted. Provide the backup passphrase.");
+  }
+
+  const salt = buffer.subarray(4, 20);
+  const iv = buffer.subarray(20, 32);
+  const tag = buffer.subarray(32, 48);
+  const encrypted = buffer.subarray(48);
+  const key = scryptSync(passphrase, salt, 32);
+  const decipher = createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+}
+
+async function createBackup(passphrase?: string): Promise<string | null> {
+  const result = await dialog.showSaveDialog({
+    title: "Create ResearchHub backup",
+    defaultPath: `researchhub-backup-${new Date().toISOString().slice(0, 10)}.rhub`,
+    filters: [{ name: "ResearchHub Backup", extensions: ["rhub"] }]
+  });
+
+  if (result.canceled || !result.filePath) {
+    return null;
+  }
+
+  const payload = await buildBackupPayload();
+  const compressed = gzipSync(Buffer.from(JSON.stringify(payload), "utf-8"));
+  const encrypted = encryptBackupPayload(compressed, passphrase?.trim() || undefined);
+  await fs.writeFile(result.filePath, encrypted);
+  return result.filePath;
+}
+
+async function restoreBackup(passphrase?: string): Promise<boolean> {
+  const result = await dialog.showOpenDialog({
+    title: "Restore ResearchHub backup",
+    properties: ["openFile"],
+    filters: [{ name: "ResearchHub Backup", extensions: ["rhub"] }]
+  });
+
+  if (result.canceled || !result.filePaths[0]) {
+    return false;
+  }
+
+  const raw = await fs.readFile(result.filePaths[0]);
+  const decrypted = decryptBackupPayload(raw, passphrase?.trim() || undefined);
+  const payload = JSON.parse(gunzipSync(decrypted).toString("utf-8")) as BackupPayload;
+
+  await fs.mkdir(getPapersDir(), { recursive: true });
+  await fs.mkdir(getNotesRoot(), { recursive: true });
+  await fs.rm(getPapersDir(), { recursive: true, force: true });
+  await fs.rm(getNotesRoot(), { recursive: true, force: true });
+  await fs.mkdir(getPapersDir(), { recursive: true });
+  await fs.mkdir(getNotesRoot(), { recursive: true });
+
+  const pdfByPaperId = new Map(payload.pdfs.map((item) => [item.paperId, item.contentBase64]));
+  const restoredStore: StoreShape = {
+    ...payload.store,
+    papers: payload.store.papers.map((paper) => {
+      const contentBase64 = pdfByPaperId.get(paper.id);
+      const localPath = contentBase64 ? path.join(getPapersDir(), `${paper.id}.pdf`) : "";
+      return {
+        ...paper,
+        localPath,
+        sourcePath: paper.sourcePath ?? "",
+        sourceType: contentBase64 ? (paper.sourceType ?? "pdf") : (paper.sourceType ?? "metadata")
+      };
+    })
+  };
+
+  for (const paper of restoredStore.papers) {
+    const contentBase64 = pdfByPaperId.get(paper.id);
+    if (!contentBase64 || !paper.localPath) {
+      continue;
+    }
+    await fs.writeFile(paper.localPath, Buffer.from(contentBase64, "base64"));
+  }
+
+  for (const note of payload.notes) {
+    const targetPath = resolveSafeNotePath(note.folder, note.fileName);
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.writeFile(targetPath, note.content, "utf-8");
+  }
+
+  await writeStore(restoredStore);
+  await syncWatchFolders();
+  return true;
+}
+
+function normalizeImportIdentifier(input: string): {
+  kind: "doi" | "arxiv" | "pdf-url" | "url";
+  value: string;
+} {
+  const trimmed = input.trim();
+  const arxivId = normalizeArxivId(trimmed);
+  if (arxivId) {
+    return {
+      kind: "arxiv",
+      value: arxivId
+    };
+  }
+
+  const doiMatch =
+    trimmed.match(/doi\.org\/(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/i)
+    ?? trimmed.match(/^(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)$/i);
+  if (doiMatch) {
+    return {
+      kind: "doi",
+      value: normalizeDoi(doiMatch[1]) ?? doiMatch[1]
+    };
+  }
+
+  if (/^https?:\/\/.+\.pdf(?:\?.*)?$/i.test(trimmed)) {
+    return {
+      kind: "pdf-url",
+      value: trimmed
+    };
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    return {
+      kind: "url",
+      value: trimmed
+    };
+  }
+
+  throw new Error("Enter a DOI, arXiv ID, or PDF URL.");
+}
+
+function normalizeArxivId(input: string): string | undefined {
+  let candidate = input.trim();
+  const urlMatch = candidate.match(/arxiv\.org\/(?:abs|pdf|html)\/([^?#]+)/i);
+  if (urlMatch?.[1]) {
+    candidate = urlMatch[1];
+  }
+
+  candidate = candidate
+    .replace(/^arxiv:/i, "")
+    .replace(/\.pdf$/i, "")
+    .trim();
+
+  const match = candidate.match(/^((?:[a-z.-]+\/\d{7})|(?:\d{4}\.\d{4,5}))(?:v\d+)?$/i);
+  return match?.[1];
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function extractXmlElement(xml: string, tag: string): string | undefined {
+  const escapedTag = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = xml.match(new RegExp(`<${escapedTag}\\b[^>]*>([\\s\\S]*?)<\\/${escapedTag}>`, "i"));
+  return match?.[1];
+}
+
+function extractXmlLink(xml: string, predicate: (attrs: string) => boolean): string | undefined {
+  for (const match of xml.matchAll(/<link\b([^>]*?)\/?>/gi)) {
+    const attrs = match[1] ?? "";
+    if (!predicate(attrs)) {
+      continue;
+    }
+
+    const hrefMatch = attrs.match(/\bhref=(["'])(.*?)\1/i);
+    if (hrefMatch?.[2]) {
+      return decodeXmlEntities(hrefMatch[2]).trim();
+    }
+  }
+
+  return undefined;
+}
+
+type ArxivMetadata = {
+  title: string;
+  authors: string[];
+  abstract?: string;
+  doi?: string;
+  year?: number;
+  link: string;
+  externalPdfUrl: string;
+  publisher?: string;
+  catalogue?: string;
+  issue?: string;
+  pages?: string;
+  series?: string;
+  citationBibtex?: string;
+  summary?: string;
+};
+
+type ArxivResolvedMetadata = {
+  title?: string;
+  authors?: string[];
+  abstract?: string;
+  year?: number;
+  link?: string;
+  externalPdfUrl?: string;
+  arxivDoi?: string;
+  relatedDoi?: string;
+  journalReference?: string;
+  subjects?: string;
+  primaryClass?: string;
+};
+
+function htmlToPlainText(html: string): string {
+  return decodeXmlEntities(
+    html
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "\n")
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "\n")
+      .replace(/<(br|hr)\b[^>]*\/?>/gi, "\n")
+      .replace(/<\/(p|div|section|article|aside|header|footer|h1|h2|h3|h4|h5|h6|li|blockquote|dd|dt|tr|td|th|ul|ol)>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+  )
+    .replace(/\u00a0/g, " ")
+    .replace(/\r/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function extractDelimitedBlock(text: string, label: string, nextLabels: string[]): string | undefined {
+  const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedNextLabels = nextLabels
+    .map((entry) => entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const pattern = new RegExp(
+    `(?:^|\\n)${escapedLabel}\\s*([\\s\\S]*?)(?=\\n(?:${escapedNextLabels})\\s*|$)`,
+    "i"
+  );
+  const match = text.match(pattern);
+  return match?.[1]?.trim();
+}
+
+function parseArxivAuthors(input: string | undefined): string[] {
+  if (!input) {
+    return [];
+  }
+
+  return input
+    .replace(/\s+and\s+/gi, ", ")
+    .split(/\s*,\s*/)
+    .map((author) => sanitizeSingleLineField(author))
+    .filter((author): author is string => Boolean(author))
+    .slice(0, 20);
+}
+
+async function fetchArxivPageMetadata(arxivId: string): Promise<ArxivResolvedMetadata> {
+  const response = await fetch(`https://arxiv.org/abs/${encodeURIComponent(arxivId)}`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch arXiv abstract page for ${arxivId}.`);
+  }
+
+  const html = await response.text();
+  const text = htmlToPlainText(html);
+  const pageHeader = text.split(/\n##\s+Submission history/i)[0] ?? text;
+  const fallbackLink = `https://arxiv.org/abs/${arxivId}`;
+  const fallbackPdfUrl = `https://arxiv.org/pdf/${arxivId}.pdf`;
+
+  const title = sanitizeSingleLineField(
+    extractDelimitedBlock(pageHeader, "Title:", ["Authors:", "Abstract:", "Comments:", "Subjects:", "Cite as:"])
+  );
+  const authors = parseArxivAuthors(
+    extractDelimitedBlock(pageHeader, "Authors:", [
+      "View a PDF",
+      "Abstract:",
+      "Comments:",
+      "Subjects:",
+      "Cite as:"
+    ])
+  );
+  const abstract = sanitizeMultilineField(
+    extractDelimitedBlock(pageHeader, "Abstract:", [
+      "Comments:",
+      "Subjects:",
+      "Journal reference:",
+      "Related DOI:",
+      "Cite as:",
+      "Submission history"
+    ])
+  );
+  const subjects = sanitizeSingleLineField(
+    extractDelimitedBlock(pageHeader, "Subjects:", ["Cite as:", "Journal reference:", "Related DOI:", "Submission history"])
+  );
+  const journalReference = sanitizeSingleLineField(
+    extractDelimitedBlock(pageHeader, "Journal reference:", ["Related DOI:", "Submission history"])
+  );
+  const primaryClass = sanitizeSingleLineField(pageHeader.match(/Cite as:\s*[^\n[]+\[([^\]]+)\]/i)?.[1]);
+  const relatedDoi = normalizeDoi(pageHeader.match(/Related DOI:\s*https?:\/\/doi\.org\/([^\s]+)/i)?.[1]);
+  const arxivDoi = normalizeDoi(pageHeader.match(/https?:\/\/doi\.org\/(10\.48550\/arXiv\.[^\s]+)/i)?.[1]);
+  const submittedYear = Number(pageHeader.match(/Submitted on .*?(\d{4})/i)?.[1] ?? "");
+  const year = Number.isFinite(submittedYear) ? submittedYear : undefined;
+
+  return {
+    title,
+    authors,
+    abstract,
+    year,
+    link: fallbackLink,
+    externalPdfUrl: fallbackPdfUrl,
+    arxivDoi,
+    relatedDoi,
+    journalReference,
+    subjects,
+    primaryClass
+  };
+}
+
+async function fetchArxivApiMetadata(arxivId: string): Promise<ArxivResolvedMetadata> {
+  const response = await fetch(`https://export.arxiv.org/api/query?id_list=${encodeURIComponent(arxivId)}&max_results=1`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch arXiv metadata for ${arxivId}.`);
+  }
+
+  const xml = await response.text();
+  const entry = xml.match(/<entry\b[\s\S]*?<\/entry>/i)?.[0];
+  if (!entry) {
+    throw new Error(`No arXiv record found for ${arxivId}.`);
+  }
+
+  const rawTitle = decodeXmlEntities(extractXmlElement(entry, "title") ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const rawAuthors = [...entry.matchAll(/<author\b[^>]*>[\s\S]*?<name\b[^>]*>([\s\S]*?)<\/name>[\s\S]*?<\/author>/gi)]
+    .map((match) => sanitizeSingleLineField(decodeXmlEntities(match[1])))
+    .filter((value): value is string => Boolean(value))
+    .slice(0, 20);
+  const rawAbstract = decodeXmlEntities(extractXmlElement(entry, "summary") ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const rawPublished = sanitizeSingleLineField(decodeXmlEntities(extractXmlElement(entry, "published") ?? ""));
+  const publishedYear = rawPublished ? new Date(rawPublished).getUTCFullYear() : undefined;
+  const relatedDoi = normalizeDoi(
+    sanitizeSingleLineField(decodeXmlEntities(extractXmlElement(entry, "arxiv:doi") ?? ""))
+  );
+  const journalRef = sanitizeSingleLineField(
+    decodeXmlEntities(extractXmlElement(entry, "arxiv:journal_ref") ?? "")
+  );
+  const fallbackLink = `https://arxiv.org/abs/${arxivId}`;
+  const fallbackPdfUrl = `https://arxiv.org/pdf/${arxivId}.pdf`;
+  const arxivLink = sanitizeSingleLineField(
+    extractXmlLink(entry, (attrs) => /rel=["']alternate["']/i.test(attrs))
+  ) ?? fallbackLink;
+  const pdfLink = sanitizeSingleLineField(
+    extractXmlLink(entry, (attrs) =>
+      /title=["']pdf["']/i.test(attrs) || /type=["']application\/pdf["']/i.test(attrs)
+    )
+  ) ?? fallbackPdfUrl;
+  const primaryClass = sanitizeSingleLineField(entry.match(/<arxiv:primary_category\b[^>]*term=(["'])(.*?)\1/i)?.[2]);
+  const subjects = [...entry.matchAll(/<category\b[^>]*term=(["'])(.*?)\1/gi)]
+    .map((match) => sanitizeSingleLineField(decodeXmlEntities(match[2])))
+    .filter((value): value is string => Boolean(value))
+    .join("; ");
+
+  return {
+    title: sanitizeSingleLineField(rawTitle),
+    authors: rawAuthors,
+    abstract: sanitizeMultilineField(rawAbstract),
+    year: publishedYear && !Number.isNaN(publishedYear) ? publishedYear : undefined,
+    link: arxivLink,
+    externalPdfUrl: pdfLink,
+    relatedDoi,
+    journalReference: journalRef,
+    subjects: sanitizeSingleLineField(subjects),
+    primaryClass
+  };
+}
+
+async function fetchArxivMetadata(arxivId: string): Promise<ArxivMetadata> {
+  const [pageResult, apiResult] = await Promise.allSettled([
+    fetchArxivPageMetadata(arxivId),
+    fetchArxivApiMetadata(arxivId)
+  ]);
+
+  const page = pageResult.status === "fulfilled" ? pageResult.value : {};
+  const api = apiResult.status === "fulfilled" ? apiResult.value : {};
+
+  if (!page.title && !api.title) {
+    throw new Error(`No arXiv record found for ${arxivId}.`);
+  }
+
+  const doiForEnrichment = page.relatedDoi ?? api.relatedDoi;
+  const crossref = doiForEnrichment ? await enrichFromCrossref(doiForEnrichment) : {};
+  const title = sanitizeSingleLineField(page.title ?? api.title) ?? `arXiv:${arxivId}`;
+  const authors = (page.authors?.length ? page.authors : api.authors) ?? [];
+  const abstract = sanitizeMultilineField(page.abstract ?? api.abstract);
+  const link = sanitizeSingleLineField(page.link ?? api.link) ?? `https://arxiv.org/abs/${arxivId}`;
+  const externalPdfUrl = sanitizeSingleLineField(page.externalPdfUrl ?? api.externalPdfUrl) ?? `https://arxiv.org/pdf/${arxivId}.pdf`;
+  const year = crossref.year ?? page.year ?? api.year;
+  const primaryClass = sanitizeSingleLineField(page.primaryClass ?? api.primaryClass);
+  const journalReference = sanitizeSingleLineField(page.journalReference ?? api.journalReference);
+  const subjects = sanitizeSingleLineField(page.subjects ?? api.subjects);
+  const doi = normalizeDoi(crossref.doi ?? doiForEnrichment ?? page.arxivDoi ?? api.arxivDoi);
+  const publisher = sanitizeSingleLineField(crossref.publisher ?? "arXiv");
+  const catalogue = sanitizeSingleLineField(journalReference ?? crossref.catalogue ?? primaryClass ?? "arXiv");
+  const series = sanitizeSingleLineField(subjects ?? primaryClass);
+  const issue = sanitizeSingleLineField(crossref.issue);
+  const pages = sanitizeSingleLineField(crossref.pages);
+  const generatedBibtex = buildArxivBibtexCitation(arxivId, {
+    title,
+    authors,
+    year,
+    link,
+    doi,
+    primaryClass: primaryClass ?? undefined,
+    journalReference: journalReference ?? undefined
+  });
+  const citationBibtex =
+    sanitizeMultilineField(generatedBibtex)
+    ?? sanitizeMultilineField(await fetchBibtexFromDoi(doi))
+    ?? sanitizeMultilineField(buildBibtexCitation({
+      title,
+      authors,
+      year,
+      link,
+      doi,
+      publisher,
+      catalogue,
+      issue,
+      pages,
+      series
+    }));
+
+  return {
+    title,
+    authors,
+    abstract,
+    doi,
+    year,
+    link,
+    externalPdfUrl,
+    publisher,
+    catalogue,
+    issue,
+    pages,
+    series,
+    citationBibtex,
+    summary: abstract ?? ""
+  };
+}
+
+async function downloadPdfToTemp(url: string): Promise<string> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Failed to download PDF from ${url}`);
+  }
+
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const tempPath = path.join(app.getPath("temp"), `researchhub-import-${randomUUID()}.pdf`);
+  await fs.writeFile(tempPath, bytes);
+  return tempPath;
+}
+
+async function createMetadataOnlyPaper(metadata: Partial<PaperRecord> & Pick<PaperRecord, "title">): Promise<PaperRecord> {
+  const state = await readStore();
+  const existing = metadata.doi
+    ? state.papers.find((paper) => paper.doi?.toLowerCase() === metadata.doi?.toLowerCase())
+    : undefined;
+
+  if (existing) {
+    return withPdfUrl(existing);
+  }
+
+  const paper: PaperRecord = {
+    id: randomUUID(),
+    sourcePath: "",
+    localPath: "",
+    sourceType: "metadata",
+    externalUrl: metadata.externalUrl ?? metadata.link,
+    externalPdfUrl: metadata.externalPdfUrl,
+    title: metadata.title,
+    authors: metadata.authors ?? [],
+    link: metadata.link,
+    doi: metadata.doi,
+    isbn: metadata.isbn,
+    year: metadata.year,
+    abstract: metadata.abstract,
+    publisher: metadata.publisher,
+    catalogue: metadata.catalogue,
+    issue: metadata.issue,
+    pages: metadata.pages,
+    series: metadata.series,
+    citationBibtex: metadata.citationBibtex,
+    summary: metadata.summary ?? metadata.abstract ?? "",
+    rawText: metadata.rawText ?? "",
+    referenceEstimate: metadata.referenceEstimate ?? 0,
+    importedAt: new Date().toISOString(),
+    categoryId: UNCATEGORIZED_ID,
+    views: 0,
+    timeSpentSeconds: 0,
+    readingProgress: 0
+  };
+
+  state.papers.unshift(paper);
+  await writeStore(state);
+  return withPdfUrl(paper);
+}
+
+async function importIdentifier(input: string) {
+  const target = normalizeImportIdentifier(input);
+
+  if (target.kind === "pdf-url") {
+    const downloadedPath = await downloadPdfToTemp(target.value);
+    const imported = await importPdf(downloadedPath);
+    const updated = await updatePaper(imported.id, {
+      link: target.value,
+      summary: imported.summary
+    });
+    return updated;
+  }
+
+  if (target.kind === "arxiv") {
+    const fallbackLink = `https://arxiv.org/abs/${target.value}`;
+    const metadata = await fetchArxivMetadata(target.value).catch((error) => {
+      console.warn(`Failed to fetch arXiv metadata for ${target.value}:`, error);
+      return null;
+    });
+    const pdfUrl = metadata?.externalPdfUrl ?? `https://arxiv.org/pdf/${target.value}.pdf`;
+
+    try {
+      const downloadedPath = await downloadPdfToTemp(pdfUrl);
+      const imported = await importPdf(downloadedPath);
+
+      return updatePaper(imported.id, {
+        title: metadata?.title ?? imported.title,
+        authors: metadata?.authors?.length ? metadata.authors : imported.authors,
+        link: metadata?.link ?? fallbackLink,
+        externalUrl: metadata?.link ?? fallbackLink,
+        externalPdfUrl: pdfUrl,
+        sourceType: "arxiv",
+        ...(metadata?.doi ? { doi: metadata.doi } : {}),
+        ...(typeof metadata?.year === "number" ? { year: metadata.year } : {}),
+        ...(metadata?.abstract ? { abstract: metadata.abstract } : {}),
+        ...(metadata?.publisher ? { publisher: metadata.publisher } : {}),
+        ...(metadata?.catalogue ? { catalogue: metadata.catalogue } : {}),
+        ...(metadata?.issue ? { issue: metadata.issue } : {}),
+        ...(metadata?.pages ? { pages: metadata.pages } : {}),
+        ...(metadata?.series ? { series: metadata.series } : {}),
+        ...(metadata?.citationBibtex ? { citationBibtex: metadata.citationBibtex } : {}),
+        ...(metadata?.summary ? { summary: metadata.summary } : imported.summary ? { summary: imported.summary } : {})
+      });
+    } catch (error) {
+      if (metadata) {
+        return createMetadataOnlyPaper({
+          sourceType: "arxiv",
+          externalUrl: metadata.link,
+          externalPdfUrl: pdfUrl,
+          title: metadata.title,
+          authors: metadata.authors,
+          link: metadata.link,
+          doi: metadata.doi,
+          year: metadata.year,
+          abstract: metadata.abstract,
+          publisher: metadata.publisher,
+          catalogue: metadata.catalogue,
+          issue: metadata.issue,
+          pages: metadata.pages,
+          series: metadata.series,
+          citationBibtex: metadata.citationBibtex,
+          summary: metadata.summary
+        });
+      }
+
+      throw error;
+    }
+  }
+
+  if (target.kind === "doi") {
+    const metadata = await enrichFromCrossref(target.value);
+    const crossrefResponse = await fetch(`https://api.crossref.org/works/${encodeURIComponent(target.value)}`);
+    let pdfUrl: string | undefined;
+
+    if (crossrefResponse.ok) {
+      const payload = (await crossrefResponse.json()) as {
+        message?: {
+          link?: Array<{
+            URL?: string;
+            "content-type"?: string;
+          }>;
+        };
+      };
+      pdfUrl = payload.message?.link?.find((entry) =>
+        (entry["content-type"] ?? "").toLowerCase().includes("pdf")
+      )?.URL;
+    }
+
+    if (pdfUrl) {
+      const downloadedPath = await downloadPdfToTemp(pdfUrl);
+      const imported = await importPdf(downloadedPath);
+      return updatePaper(imported.id, {
+        title: metadata.title ?? imported.title,
+        authors: metadata.authors ?? imported.authors,
+        link: metadata.link ?? `https://doi.org/${target.value}`,
+        doi: metadata.doi ?? target.value,
+        year: metadata.year,
+        abstract: metadata.abstract,
+        publisher: metadata.publisher,
+        catalogue: metadata.catalogue,
+        issue: metadata.issue,
+        pages: metadata.pages,
+        series: metadata.series,
+        summary: metadata.abstract
+      });
+    }
+
+    return createMetadataOnlyPaper({
+      sourceType: "doi",
+      title: metadata.title ?? target.value,
+      authors: metadata.authors ?? [],
+      link: metadata.link ?? `https://doi.org/${target.value}`,
+      externalUrl: metadata.link ?? `https://doi.org/${target.value}`,
+      doi: metadata.doi ?? target.value,
+      year: metadata.year,
+      abstract: metadata.abstract,
+      publisher: metadata.publisher,
+      catalogue: metadata.catalogue,
+      issue: metadata.issue,
+      pages: metadata.pages,
+      series: metadata.series,
+      citationBibtex: await fetchBibtexFromDoi(target.value),
+      summary: metadata.abstract
+    });
+  }
+
+  throw new Error("Unsupported identifier type.");
+}
+
 type AIProvider = "openai" | "anthropic" | "gemini" | "xai" | "deepseek";
 
 type AskAIOptions = {
@@ -993,10 +2760,10 @@ type AskAIOptions = {
 };
 
 const DEFAULT_AI_MODELS: Record<AIProvider, string> = {
-  openai: "gpt-4o-mini",
-  anthropic: "claude-3-5-sonnet-latest",
-  gemini: "gemini-2.0-flash",
-  xai: "grok-2-latest",
+  openai: "gpt-5.4-mini",
+  anthropic: "claude-sonnet-4-20250514",
+  gemini: "gemini-2.5-flash",
+  xai: "grok-4",
   deepseek: "deepseek-chat"
 };
 
@@ -1008,6 +2775,26 @@ function buildAIPrompt(paper: PaperRecord, contextSnippet: string, question: str
     system:
       "You are a research assistant. Answer from provided paper context first. If uncertain, say what is missing.",
     user: `Paper title: ${paper.title}\n\nContext:\n${contextSnippet}\n\nQuestion: ${question}`
+  };
+}
+
+function buildMultiPaperAIPrompt(papers: PaperRecord[], question: string): {
+  system: string;
+  user: string;
+  contextSnippet: string;
+} {
+  const contextSnippet = papers
+    .map((paper, index) => {
+      const paperContext = (paper.rawText ?? paper.abstract ?? paper.summary ?? "").slice(0, 2800);
+      return `Paper ${index + 1}: ${paper.title}\nAuthors: ${paper.authors.join(", ") || "Unknown authors"}\nYear: ${paper.year ?? "N/A"}\n\n${paperContext}`;
+    })
+    .join("\n\n---\n\n");
+
+  return {
+    system:
+      "You are a research assistant comparing multiple papers. Surface agreement, disagreement, complementary ideas, and missing evidence when relevant.",
+    user: `Use the following paper contexts.\n\n${contextSnippet}\n\nQuestion: ${question}`,
+    contextSnippet
   };
 }
 
@@ -1132,6 +2919,11 @@ async function askGemini(
 
   if (!response.ok) {
     const errorText = await response.text();
+    if (response.status === 404 || errorText.includes("\"NOT_FOUND\"")) {
+      throw new Error(
+        `AI request failed: ${errorText}\nTry a newer Gemini model such as gemini-2.5-flash or gemini-2.5-pro in AI Settings.`
+      );
+    }
     throw new Error(`AI request failed: ${errorText}`);
   }
 
@@ -1225,6 +3017,75 @@ async function askAI(paperId: string, question: string, options?: AskAIOptions) 
   };
 }
 
+async function askAIMulti(paperIds: string[], question: string, options?: AskAIOptions) {
+  const state = await readStore();
+  const papers = state.papers.filter((record) => paperIds.includes(record.id));
+  if (!papers.length) {
+    throw new Error("Select at least one paper.");
+  }
+
+  const provider = options?.provider ?? "openai";
+  const model = options?.model?.trim() || DEFAULT_AI_MODELS[provider];
+  const apiKey = options?.apiKey?.trim();
+  const prompt = buildMultiPaperAIPrompt(papers, question);
+
+  if (!apiKey) {
+    return {
+      usedModel: "local-fallback",
+      contextSnippet: prompt.contextSnippet,
+      paperIds,
+      answer: "No API key configured. The selected paper contexts were prepared locally, but a provider key is required to generate a cross-paper answer."
+    };
+  }
+
+  let providerResult: { usedModel: string; answer: string };
+
+  switch (provider) {
+    case "openai":
+      providerResult = await askOpenAICompatible(
+        "https://api.openai.com/v1/chat/completions",
+        apiKey,
+        model,
+        prompt.system,
+        prompt.user
+      );
+      break;
+    case "xai":
+      providerResult = await askOpenAICompatible(
+        "https://api.x.ai/v1/chat/completions",
+        apiKey,
+        model,
+        prompt.system,
+        prompt.user
+      );
+      break;
+    case "deepseek":
+      providerResult = await askOpenAICompatible(
+        "https://api.deepseek.com/chat/completions",
+        apiKey,
+        model,
+        prompt.system,
+        prompt.user
+      );
+      break;
+    case "anthropic":
+      providerResult = await askAnthropic(apiKey, model, prompt.system, prompt.user);
+      break;
+    case "gemini":
+      providerResult = await askGemini(apiKey, model, prompt.system, prompt.user);
+      break;
+    default:
+      throw new Error(`Unsupported AI provider: ${provider}`);
+  }
+
+  return {
+    usedModel: providerResult.usedModel,
+    contextSnippet: prompt.contextSnippet,
+    paperIds,
+    answer: providerResult.answer
+  };
+}
+
 async function pickPdfs() {
   const result = await dialog.showOpenDialog({
     properties: ["openFile", "multiSelections"],
@@ -1247,7 +3108,7 @@ async function importPdf(sourcePath: string) {
 
   const existing = state.papers.find((paper) => paper.sourcePath === normalizedSource);
   if (existing) {
-    if (await pathExists(existing.localPath)) {
+    if (existing.localPath && await pathExists(existing.localPath)) {
       return withPdfUrl(existing);
     }
 
@@ -1263,6 +3124,7 @@ async function importPdf(sourcePath: string) {
 
     const repaired: PaperRecord = {
       ...existing,
+      sourceType: "pdf",
       sourcePath: normalizedSource,
       localPath: repairedPath
     };
@@ -1290,6 +3152,7 @@ async function importPdf(sourcePath: string) {
 
   const paper: PaperRecord = {
     id,
+    sourceType: "pdf",
     sourcePath: normalizedSource,
     localPath: destinationPath,
     importedAt: new Date().toISOString(),
@@ -1345,6 +3208,9 @@ async function updatePaper(paperId: string, patch: PaperPatch) {
 
   const next: PaperRecord = {
     ...current,
+    sourceType: hasField("sourceType") ? patch.sourceType ?? current.sourceType : current.sourceType,
+    externalUrl: hasField("externalUrl") ? normalizeText(patch.externalUrl) : current.externalUrl,
+    externalPdfUrl: hasField("externalPdfUrl") ? normalizeText(patch.externalPdfUrl) : current.externalPdfUrl,
     title: hasField("title") ? normalizeText(patch.title) || current.title : current.title,
     authors: nextAuthors,
     link: nextLink,
@@ -1383,7 +3249,9 @@ async function deletePaper(paperId: string): Promise<void> {
   }
 
   await writeStore(state);
-  await fs.rm(paper.localPath, { force: true });
+  if (paper.localPath) {
+    await fs.rm(paper.localPath, { force: true });
+  }
 }
 
 async function listPapers() {
@@ -1397,6 +3265,10 @@ async function getPaperPdfData(paperId: string): Promise<Uint8Array | null> {
   await repairMissingLocalPdfs(state);
   const paper = state.papers.find((item) => item.id === paperId);
   if (!paper) {
+    return null;
+  }
+
+  if (!paper.localPath) {
     return null;
   }
 
@@ -1680,10 +3552,10 @@ function createApplicationMenu() {
           }
         },
         {
-          label: "Discovery",
+          label: "Explorer",
           accelerator: "CmdOrCtrl+4",
           click: () => {
-            mainWindow?.webContents.send("menu:navigate", "discovery");
+            mainWindow?.webContents.send("menu:navigate", "explorer");
           }
         },
         {
@@ -1812,9 +3684,32 @@ app.whenReady().then(() => {
   );
   ipcMain.handle("research:search-scholarly", (_event, query: string) => searchScholarly(query));
   ipcMain.handle("research:discovery-feed", (_event, topic: string) => discoveryFeed(topic));
+  ipcMain.handle("research:search-library", (_event, query: string, mode: LibrarySearchMode) =>
+    searchLibrary(query, mode)
+  );
+  ipcMain.handle("research:list-duplicate-groups", () => listDuplicateGroups());
+  ipcMain.handle("research:merge-duplicate-group", (_event, canonicalPaperId: string, duplicatePaperIds: string[], patch?: PaperPatch) =>
+    mergeDuplicateGroup(canonicalPaperId, duplicatePaperIds, patch)
+  );
   ipcMain.handle("research:ask-ai", (_event, paperId: string, question: string, options?: AskAIOptions) =>
     askAI(paperId, question, options)
   );
+  ipcMain.handle("research:ask-ai-multi", (_event, paperIds: string[], question: string, options?: AskAIOptions) =>
+    askAIMulti(paperIds, question, options)
+  );
+  ipcMain.handle("research:get-citation-graph", (_event, paperId: string) => getCitationGraph(paperId));
+  ipcMain.handle("research:export-citations", (_event, paperIds: string[], format: "bibtex" | "ris") =>
+    exportCitations(paperIds, format)
+  );
+  ipcMain.handle("research:save-citations-to-file", (_event, paperIds: string[], format: "bibtex" | "ris") =>
+    saveCitationsToFile(paperIds, format)
+  );
+  ipcMain.handle("research:copy-text", (_event, text: string) => copyText(text));
+  ipcMain.handle("research:import-identifier", async (_event, input: string) => {
+    const imported = await importIdentifier(input);
+    mainWindow?.webContents.send("papers-updated");
+    return imported;
+  });
   ipcMain.handle("research:list-note-folders", () => listNoteFolders());
   ipcMain.handle("research:create-note-folder", (_event, name: string) => createNoteFolder(name));
   ipcMain.handle("research:rename-note-folder", (_event, oldName: string, newName: string) =>
@@ -1837,8 +3732,64 @@ app.whenReady().then(() => {
   ipcMain.handle("research:save-note-content", (_event, folder: string, fileName: string, content: string) =>
     saveNoteContent(folder, fileName, content)
   );
+  ipcMain.handle("research:get-note-link-graph", (_event, folder: string, fileName: string) =>
+    getNoteLinkGraph(folder, fileName)
+  );
   ipcMain.handle("research:get-update-status", () => updateStatus);
   ipcMain.handle("research:open-external", (_event, url: string) => shell.openExternal(url));
+  ipcMain.handle("research:list-projects", () => listProjects());
+  ipcMain.handle("research:create-project", (_event, name: string, description?: string) =>
+    createProject(name, description)
+  );
+  ipcMain.handle("research:update-project", (_event, projectId: string, patch: Partial<ProjectRecord>) =>
+    updateProject(projectId, patch)
+  );
+  ipcMain.handle("research:delete-project", (_event, projectId: string) => deleteProject(projectId));
+  ipcMain.handle("research:add-paper-to-project", (_event, projectId: string, paperId: string) =>
+    addPaperToProject(projectId, paperId)
+  );
+  ipcMain.handle("research:remove-paper-from-project", (_event, projectId: string, paperId: string) =>
+    removePaperFromProject(projectId, paperId)
+  );
+  ipcMain.handle("research:add-note-to-project", (_event, projectId: string, folder: string, fileName: string) =>
+    addNoteToProject(projectId, folder, fileName)
+  );
+  ipcMain.handle("research:remove-note-from-project", (_event, projectId: string, folder: string, fileName: string) =>
+    removeNoteFromProject(projectId, folder, fileName)
+  );
+  ipcMain.handle("research:create-project-task", (_event, projectId: string, title: string, linkedPaperIds?: string[], dueAt?: string) =>
+    createProjectTask(projectId, title, linkedPaperIds, dueAt)
+  );
+  ipcMain.handle("research:update-project-task", (_event, projectId: string, taskId: string, patch: Partial<ProjectTask>) =>
+    updateProjectTask(projectId, taskId, patch)
+  );
+  ipcMain.handle("research:delete-project-task", (_event, projectId: string, taskId: string) =>
+    deleteProjectTask(projectId, taskId)
+  );
+  ipcMain.handle("research:list-saved-searches", () => listSavedSearches());
+  ipcMain.handle("research:create-saved-search", (_event, name: string, query: string, mode: SavedSearch["mode"]) =>
+    createSavedSearch(name, query, mode)
+  );
+  ipcMain.handle("research:refresh-saved-search", (_event, savedSearchId: string) =>
+    refreshSavedSearch(savedSearchId)
+  );
+  ipcMain.handle("research:delete-saved-search", (_event, savedSearchId: string) =>
+    deleteSavedSearch(savedSearchId)
+  );
+  ipcMain.handle("research:list-watch-folders", () => listWatchFolders());
+  ipcMain.handle("research:add-watch-folder", (_event, folderPath: string) => addWatchFolder(folderPath));
+  ipcMain.handle("research:remove-watch-folder", (_event, watchFolderId: string) =>
+    removeWatchFolder(watchFolderId)
+  );
+  ipcMain.handle("research:pick-folder", () => pickFolder());
+  ipcMain.handle("research:create-backup", (_event, passphrase?: string) => createBackup(passphrase));
+  ipcMain.handle("research:restore-backup", async (_event, passphrase?: string) => {
+    const restored = await restoreBackup(passphrase);
+    if (restored) {
+      mainWindow?.webContents.send("papers-updated");
+    }
+    return restored;
+  });
 
   // Category management
   ipcMain.handle("research:list-categories", () => listCategories());
@@ -1862,6 +3813,7 @@ app.whenReady().then(() => {
   createApplicationMenu();
   createMainWindow();
   setupAutoUpdater();
+  void syncWatchFolders();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -1871,6 +3823,10 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => {
+  for (const watcher of watchFolderWatchers.values()) {
+    watcher.close();
+  }
+  watchFolderWatchers.clear();
   if (process.platform !== "darwin") {
     app.quit();
   }

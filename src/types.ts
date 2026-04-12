@@ -10,6 +10,9 @@ export type PaperRecord = {
   sourcePath: string;
   localPath: string;
   pdfUrl: string;
+  sourceType?: "pdf" | "doi" | "arxiv" | "url" | "metadata";
+  externalUrl?: string;
+  externalPdfUrl?: string;
   title: string;
   authors: string[];
   link?: string;
@@ -31,6 +34,129 @@ export type PaperRecord = {
   timeSpentSeconds: number;
   lastOpenedAt?: string;
   readingProgress: number;
+};
+
+export type LibrarySearchMode = "fulltext" | "semantic";
+
+export type LibrarySearchResult = {
+  id: string;
+  kind: "paper" | "note";
+  title: string;
+  subtitle: string;
+  snippet: string;
+  score: number;
+  matchedFields: string[];
+  paperId?: string;
+  folder?: string;
+  fileName?: string;
+};
+
+export type DuplicateGroup = {
+  id: string;
+  reason: "doi" | "title-hash";
+  confidence: "high" | "medium";
+  paperIds: string[];
+  canonicalPaperId: string;
+  suggestion: {
+    title: string;
+    authors: string[];
+    doi?: string;
+    year?: number;
+    abstract?: string;
+    link?: string;
+    publisher?: string;
+    catalogue?: string;
+    citationBibtex?: string;
+  };
+  differingFields: string[];
+};
+
+export type ProjectTask = {
+  id: string;
+  title: string;
+  completed: boolean;
+  note?: string;
+  dueAt?: string;
+  linkedPaperIds: string[];
+  createdAt: string;
+};
+
+export type ProjectRecord = {
+  id: string;
+  name: string;
+  description?: string;
+  color: string;
+  paperIds: string[];
+  noteLinks: Array<{
+    folder: string;
+    fileName: string;
+  }>;
+  tasks: ProjectTask[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SavedSearch = {
+  id: string;
+  name: string;
+  query: string;
+  mode: "library" | "semantic" | "scholarly" | "discovery";
+  alertCount: number;
+  lastRunAt?: string;
+  lastResultIds: string[];
+  createdAt: string;
+};
+
+export type WatchFolderRecord = {
+  id: string;
+  folderPath: string;
+  active: boolean;
+  importedCount: number;
+  lastImportedAt?: string;
+  createdAt: string;
+};
+
+export type CitationGraphNode = {
+  id: string;
+  label: string;
+  year?: number;
+  url?: string;
+  paperId?: string;
+  kind: "focus" | "library" | "reference" | "related";
+};
+
+export type CitationGraphEdge = {
+  id: string;
+  source: string;
+  target: string;
+  relation: "cites" | "related";
+};
+
+export type CitationGraph = {
+  focusPaperId: string;
+  nodes: CitationGraphNode[];
+  edges: CitationGraphEdge[];
+  clusters: string[];
+  relatedPaperIds: string[];
+};
+
+export type NoteResolvedLink = {
+  id: string;
+  label: string;
+  targetType: "paper" | "note";
+  paperId?: string;
+  folder?: string;
+  fileName?: string;
+};
+
+export type NoteLinkGraph = {
+  links: NoteResolvedLink[];
+  backlinks: Array<{
+    id: string;
+    label: string;
+    folder: string;
+    fileName: string;
+  }>;
 };
 
 export type SavedHighlight = {
@@ -71,6 +197,7 @@ export type AIAnswer = {
   answer: string;
   usedModel: string;
   contextSnippet: string;
+  paperIds?: string[];
 };
 
 export type AIProvider = "openai" | "anthropic" | "gemini" | "xai" | "deepseek";
@@ -85,6 +212,9 @@ export type PaperPatch = {
   title?: string;
   authors?: string[];
   link?: string;
+  externalUrl?: string;
+  externalPdfUrl?: string;
+  sourceType?: PaperRecord["sourceType"];
   doi?: string;
   isbn?: string;
   year?: number;
@@ -115,6 +245,50 @@ declare global {
       searchScholarly: (query: string) => Promise<ScholarlyResult[]>;
       discoveryFeed: (topic: string) => Promise<DiscoveryItem[]>;
       askAI: (paperId: string, question: string, options?: AskAIOptions) => Promise<AIAnswer>;
+      askAIMulti: (paperIds: string[], question: string, options?: AskAIOptions) => Promise<AIAnswer>;
+      searchLibrary: (query: string, mode?: LibrarySearchMode) => Promise<LibrarySearchResult[]>;
+      listDuplicateGroups: () => Promise<DuplicateGroup[]>;
+      mergeDuplicateGroup: (
+        canonicalPaperId: string,
+        duplicatePaperIds: string[],
+        patch?: PaperPatch
+      ) => Promise<PaperRecord>;
+      listProjects: () => Promise<ProjectRecord[]>;
+      createProject: (name: string, description?: string) => Promise<ProjectRecord[]>;
+      updateProject: (projectId: string, patch: Partial<ProjectRecord>) => Promise<ProjectRecord[]>;
+      deleteProject: (projectId: string) => Promise<ProjectRecord[]>;
+      addPaperToProject: (projectId: string, paperId: string) => Promise<ProjectRecord[]>;
+      removePaperFromProject: (projectId: string, paperId: string) => Promise<ProjectRecord[]>;
+      addNoteToProject: (projectId: string, folder: string, fileName: string) => Promise<ProjectRecord[]>;
+      removeNoteFromProject: (projectId: string, folder: string, fileName: string) => Promise<ProjectRecord[]>;
+      createProjectTask: (
+        projectId: string,
+        title: string,
+        linkedPaperIds?: string[],
+        dueAt?: string
+      ) => Promise<ProjectRecord[]>;
+      updateProjectTask: (
+        projectId: string,
+        taskId: string,
+        patch: Partial<ProjectTask>
+      ) => Promise<ProjectRecord[]>;
+      deleteProjectTask: (projectId: string, taskId: string) => Promise<ProjectRecord[]>;
+      listSavedSearches: () => Promise<SavedSearch[]>;
+      createSavedSearch: (name: string, query: string, mode: SavedSearch["mode"]) => Promise<SavedSearch[]>;
+      refreshSavedSearch: (savedSearchId: string) => Promise<SavedSearch[]>;
+      deleteSavedSearch: (savedSearchId: string) => Promise<SavedSearch[]>;
+      listWatchFolders: () => Promise<WatchFolderRecord[]>;
+      addWatchFolder: (folderPath: string) => Promise<WatchFolderRecord[]>;
+      removeWatchFolder: (watchFolderId: string) => Promise<WatchFolderRecord[]>;
+      pickFolder: () => Promise<string | null>;
+      importIdentifier: (input: string) => Promise<PaperRecord>;
+      exportCitations: (paperIds: string[], format: "bibtex" | "ris") => Promise<string>;
+      saveCitationsToFile: (paperIds: string[], format: "bibtex" | "ris") => Promise<string | null>;
+      copyText: (text: string) => Promise<void>;
+      createBackup: (passphrase?: string) => Promise<string | null>;
+      restoreBackup: (passphrase?: string) => Promise<boolean>;
+      getCitationGraph: (paperId: string) => Promise<CitationGraph>;
+      getNoteLinkGraph: (folder: string, fileName: string) => Promise<NoteLinkGraph>;
 
       listNoteFolders: () => Promise<string[]>;
       createNoteFolder: (name: string) => Promise<string[]>;
