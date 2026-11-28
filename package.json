@@ -4,6 +4,7 @@
   "description": "Local-first macOS desktop app for managing and annotating research papers.",
   "main": "electron/launcher.js",
   "scripts": {
+    "postinstall": "electron-rebuild -f -w better-sqlite3",
     "dev": "npm run free-port && npm run build:electron && concurrently -k \"vite\" \"wait-on tcp:5173 && electron .\"",
     "free-port": "pids=$(lsof -ti tcp:5173); if [ -n \"$pids\" ]; then kill -9 $pids; fi",
     "build:renderer": "vite build",
@@ -12,13 +13,15 @@
     "dist": "npm run build && electron-builder --mac",
     "dist:mas": "npm run build && electron-builder --mac mas",
     "start": "npm run build && electron .",
-    "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit",
+    "rebuild": "electron-rebuild -f -w better-sqlite3"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "better-sqlite3": "^12.10.0",
     "electron-updater": "^6.8.3",
     "katex": "^0.16.44",
     "pdf-parse": "^1.1.1",
@@ -32,6 +35,8 @@
     "remark-math": "^6.0.0"
   },
   "devDependencies": {
+    "@electron/rebuild": "^4.0.4",
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.5.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",

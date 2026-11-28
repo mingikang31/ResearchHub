@@ -27,16 +27,29 @@ function normalizeBridgeError(channel: string, error: unknown): Error {
 }
 
 function safeInvoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  if (!ipcRenderer || typeof ipcRenderer.invoke !== "function") {
+    return Promise.reject(
+      new Error(`IPC renderer not available for channel "${channel}". ${IPC_BRIDGE_HINT}`)
+    );
+  }
+
   try {
     return (ipcRenderer.invoke(channel, ...args) as Promise<T>).catch((error) => {
+      console.error(`IPC invoke failed for "${channel}":`, error);
       throw normalizeBridgeError(channel, error);
     });
   } catch (error) {
+    console.error(`IPC invoke exception for "${channel}":`, error);
     return Promise.reject(normalizeBridgeError(channel, error));
   }
 }
 
 function safeSubscribe(channel: string, callback: (...args: unknown[]) => void): () => void {
+  if (!ipcRenderer || typeof ipcRenderer.on !== "function") {
+    console.error(`IPC renderer not available for channel "${channel}". ${IPC_BRIDGE_HINT}`);
+    return () => undefined;
+  }
+
   try {
     const listener = (_event: unknown, ...args: unknown[]) => callback(...args);
     ipcRenderer.on(channel, listener);
@@ -51,6 +64,22 @@ function safeSubscribe(channel: string, callback: (...args: unknown[]) => void):
     console.error(normalizeBridgeError(channel, error));
     return () => undefined;
   }
+}
+
+// Log that preload is initializing
+console.log("[Preload] Initializing ResearchHub IPC bridge...");
+
+// Verify ipcRenderer is available
+if (!ipcRenderer) {
+  console.error("[Preload] CRITICAL: ipcRenderer is not available!");
+} else {
+  console.log("[Preload] ipcRenderer is available");
+}
+
+// Verify contextBridge is available
+if (!contextBridge || typeof contextBridge.exposeInMainWorld !== "function") {
+  console.error("[Preload] CRITICAL: contextBridge is not available!");
+  throw new Error("contextBridge is not available in preload script");
 }
 
 contextBridge.exposeInMainWorld("researchAPI", {
@@ -109,6 +138,7 @@ contextBridge.exposeInMainWorld("researchAPI", {
     safeInvoke("research:remove-watch-folder", watchFolderId),
   pickFolder: () => safeInvoke("research:pick-folder"),
   importIdentifier: (input: string) => safeInvoke("research:import-identifier", input),
+  batchImportIdentifiers: (inputs: string[]) => safeInvoke("research:batch-import-identifiers", inputs),
   exportCitations: (paperIds: string[], format: "bibtex" | "ris") =>
     safeInvoke("research:export-citations", paperIds, format),
   saveCitationsToFile: (paperIds: string[], format: "bibtex" | "ris") =>
@@ -152,3 +182,5 @@ contextBridge.exposeInMainWorld("researchAPI", {
   onMenuEvent: (channel: string, callback: (...args: unknown[]) => void) =>
     safeSubscribe(channel, callback)
 });
+
+console.log("[Preload] ResearchHub IPC bridge initialized successfully");

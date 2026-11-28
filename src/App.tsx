@@ -284,6 +284,22 @@ function normalizeResearchAPIError(channel: string, error: unknown): Error {
   return new Error(`Failed to call Electron IPC channel "${channel}". ${RESEARCH_API_BRIDGE_HINT}`);
 }
 
+async function waitForResearchAPI(maxWaitMs = 5000): Promise<ResearchAPI> {
+  const startTime = Date.now();
+
+  while (Date.now() - startTime < maxWaitMs) {
+    if (typeof window !== "undefined" && window.researchAPI) {
+      console.log("[App] ResearchAPI is ready");
+      return window.researchAPI;
+    }
+
+    // Wait 50ms before checking again
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+
+  throw new Error(`${RESEARCH_API_BRIDGE_HINT} (waited ${maxWaitMs}ms)`);
+}
+
 function getResearchAPI(): ResearchAPI {
   if (typeof window === "undefined" || !window.researchAPI) {
     throw new Error(RESEARCH_API_BRIDGE_HINT);
@@ -297,10 +313,14 @@ async function callResearchAPI<K extends AsyncResearchMethod>(
   ...args: Parameters<ResearchAPI[K]>
 ): Promise<Awaited<ReturnType<ResearchAPI[K]>>> {
   try {
+    // Wait for API to be ready before attempting the call
+    await waitForResearchAPI();
+
     const api = getResearchAPI();
     const handler = api[method] as (...params: Parameters<ResearchAPI[K]>) => ReturnType<ResearchAPI[K]>;
     return await handler(...args);
   } catch (error) {
+    console.error(`[App] Failed to call ${String(method)}:`, error);
     throw normalizeResearchAPIError(String(method), error);
   }
 }
@@ -386,6 +406,18 @@ export default function App() {
   const [status, setStatus] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [draggedPaperId, setDraggedPaperId] = useState<string | null>(null);
+
+  /* theme state */
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem('rh-theme');
+    return (saved as 'light' | 'dark') || 'light';
+  });
+
+  /* library view mode state */
+  const [libraryViewMode, setLibraryViewMode] = useState<'list' | 'grid'>(() => {
+    const saved = localStorage.getItem('rh-library-view');
+    return (saved as 'list' | 'grid') || 'list';
+  });
 
   /* category modal */
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
@@ -530,6 +562,17 @@ export default function App() {
       })
     );
   }, [papers, aiPaperSearchQuery]);
+
+  /* Apply theme to document */
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('rh-theme', theme);
+  }, [theme]);
+
+  /* Save library view mode preference */
+  useEffect(() => {
+    localStorage.setItem('rh-library-view', libraryViewMode);
+  }, [libraryViewMode]);
 
   const sortedCategories = useMemo(() => sortCategoriesForDisplay(categories), [categories]);
   const sortedNoteFolders = useMemo(() => sortStringsAlphabetically(noteFolders), [noteFolders]);
@@ -1985,7 +2028,17 @@ export default function App() {
       {/* ── SIDEBAR ───────────────────────────────────────────────── */}
       <aside className="app-sidebar">
         <div className="sidebar-header">
-          <h1 className="app-logo">ResearchHub</h1>
+          <div className="logo-and-theme">
+            <h1 className="app-logo">ResearchHub</h1>
+            <button
+              className="theme-toggle"
+              onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+              title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+              aria-label="Toggle theme"
+            >
+              {theme === 'light' ? '🌙' : '☀️'}
+            </button>
+          </div>
           <div className="sidebar-import-actions">
             <button
               className="btn-primary btn-import"
@@ -2108,10 +2161,30 @@ export default function App() {
         {/* ── LIBRARY ─────────────────────────────────────────────── */}
         {viewMode === "library" && (
           <div className={`library-view ${isLibraryPaneResizing ? "resizing" : ""}`} ref={libraryViewRef}>
-            <div className="library-grid">
+            <div className={`library-grid ${libraryViewMode === 'grid' ? 'is-grid-mode' : 'is-list-mode'}`}>
               <div className="library-grid-header">
-                <h2>{selectedCategoryId ? categories.find((c) => c.id === selectedCategoryId)?.name || "Papers" : "All Papers"}</h2>
-                <span className="paper-count">{filteredPapers.length} papers</span>
+                <div className="header-left">
+                  <h2>{selectedCategoryId ? categories.find((c) => c.id === selectedCategoryId)?.name || "Papers" : "All Papers"}</h2>
+                  <span className="paper-count">{filteredPapers.length} papers</span>
+                </div>
+                <div className="view-toggle">
+                  <button
+                    className={`view-toggle-btn ${libraryViewMode === 'list' ? 'active' : ''}`}
+                    onClick={() => setLibraryViewMode('list')}
+                    title="List view"
+                    aria-label="List view"
+                  >
+                    ☰
+                  </button>
+                  <button
+                    className={`view-toggle-btn ${libraryViewMode === 'grid' ? 'active' : ''}`}
+                    onClick={() => setLibraryViewMode('grid')}
+                    title="Grid view"
+                    aria-label="Grid view"
+                  >
+                    ⊞
+                  </button>
+                </div>
               </div>
 
               {filteredPapers.length === 0 && (

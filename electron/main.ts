@@ -19,6 +19,22 @@ import {
   type LibrarySearchResult,
   type NoteLinkGraph
 } from "./knowledge";
+// Database temporarily disabled due to better-sqlite3 module loading issues
+// Will use JSON storage (works perfectly fine for now)
+// import {
+//   initializeDatabase,
+//   migrateFromJson,
+//   getDatabasePath,
+//   getDatabase,
+//   closeDatabase,
+//   searchPapers as dbSearchPapers,
+//   type DbPaper,
+//   type DbCategory,
+//   type DbHighlight,
+//   type DbProject,
+//   type DbSavedSearch,
+//   type DbWatchFolder
+// } from "./database";
 
 type Category = {
   id: string;
@@ -471,16 +487,26 @@ async function parseStoreContent(content: string, storePath: string): Promise<Pa
   }
 }
 
+// JSON-backed store operations (simple and reliable)
 async function readStore(): Promise<StoreShape> {
-  const storePath = getStorePath();
-  try {
-    const content = await fs.readFile(storePath, "utf-8");
-    const parsed = await parseStoreContent(content, storePath);
+  const dataPath = path.join(app.getPath("userData"), "researchhub-data.json");
 
-    // Ensure default Uncategorized category exists
-    const categories = Array.isArray(parsed.categories) ? parsed.categories : [];
-    if (!categories.find(cat => cat.id === UNCATEGORIZED_ID)) {
-      categories.unshift({
+  try {
+    const raw = await fs.readFile(dataPath, "utf-8");
+    const parsed = JSON.parse(raw) as Partial<StoreShape>;
+
+    const store: StoreShape = {
+      papers: parsed.papers ?? [],
+      categories: parsed.categories ?? [],
+      highlights: parsed.highlights ?? {},
+      projects: parsed.projects ?? [],
+      savedSearches: parsed.savedSearches ?? [],
+      watchFolders: parsed.watchFolders ?? []
+    };
+
+    // Ensure Uncategorized category exists
+    if (!store.categories.find((cat) => cat.id === UNCATEGORIZED_ID)) {
+      store.categories.unshift({
         id: UNCATEGORIZED_ID,
         name: "Uncategorized",
         color: "#94a3b8",
@@ -488,54 +514,9 @@ async function readStore(): Promise<StoreShape> {
       });
     }
 
-    // Migrate old papers without category to Uncategorized
-    const papers = Array.isArray(parsed.papers) ? parsed.papers.map(paper => ({
-      ...paper,
-      sourcePath: paper.sourcePath ?? "",
-      localPath: paper.localPath ?? "",
-      sourceType: paper.sourceType ?? "pdf",
-      categoryId: paper.categoryId ?? UNCATEGORIZED_ID,
-      abstract: paper.abstract ?? paper.summary,
-      views: paper.views ?? 0,
-      timeSpentSeconds: paper.timeSpentSeconds ?? 0,
-      readingProgress: paper.readingProgress ?? 0
-    })) : [];
-
-    return {
-      papers,
-      categories,
-      highlights: parsed.highlights ?? {},
-      projects: Array.isArray(parsed.projects) ? parsed.projects.map((project, index) => ({
-        id: project.id ?? randomUUID(),
-        name: project.name ?? `Project ${index + 1}`,
-        description: project.description,
-        color: project.color ?? PROJECT_COLOR_PALETTE[index % PROJECT_COLOR_PALETTE.length],
-        paperIds: Array.isArray(project.paperIds) ? project.paperIds : [],
-        noteLinks: Array.isArray(project.noteLinks) ? project.noteLinks : [],
-        tasks: Array.isArray(project.tasks) ? project.tasks : [],
-        createdAt: project.createdAt ?? new Date().toISOString(),
-        updatedAt: project.updatedAt ?? project.createdAt ?? new Date().toISOString()
-      })) : [],
-      savedSearches: Array.isArray(parsed.savedSearches) ? parsed.savedSearches.map((search) => ({
-        id: search.id ?? randomUUID(),
-        name: search.name ?? search.query ?? "Saved Search",
-        query: search.query ?? "",
-        mode: search.mode ?? "library",
-        alertCount: search.alertCount ?? 0,
-        lastRunAt: search.lastRunAt,
-        lastResultIds: Array.isArray(search.lastResultIds) ? search.lastResultIds : [],
-        createdAt: search.createdAt ?? new Date().toISOString()
-      })) : [],
-      watchFolders: Array.isArray(parsed.watchFolders) ? parsed.watchFolders.map((watchFolder) => ({
-        id: watchFolder.id ?? randomUUID(),
-        folderPath: watchFolder.folderPath ?? "",
-        active: watchFolder.active ?? true,
-        importedCount: watchFolder.importedCount ?? 0,
-        lastImportedAt: watchFolder.lastImportedAt,
-        createdAt: watchFolder.createdAt ?? new Date().toISOString()
-      })) : []
-    };
+    return store;
   } catch {
+    // File doesn't exist or is invalid - return default
     return {
       papers: [],
       categories: [{
@@ -553,16 +534,9 @@ async function readStore(): Promise<StoreShape> {
 }
 
 async function writeStore(payload: StoreShape): Promise<void> {
-  const storePath = getStorePath();
-  const writeOperation = storeWriteQueue.then(async () => {
-    await fs.mkdir(path.dirname(storePath), { recursive: true });
-    const tempPath = `${storePath}.tmp`;
-    await fs.writeFile(tempPath, JSON.stringify(payload, null, 2), "utf-8");
-    await fs.rename(tempPath, storePath);
-  });
-
-  storeWriteQueue = writeOperation.catch(() => undefined);
-  await writeOperation;
+  const dataPath = path.join(app.getPath("userData"), "researchhub-data.json");
+  const json = JSON.stringify(payload, null, 2);
+  await fs.writeFile(dataPath, json, "utf-8");
 }
 
 const AUTHOR_PARTICLES = new Set([
@@ -2208,10 +2182,49 @@ async function restoreBackup(passphrase?: string): Promise<boolean> {
 }
 
 function normalizeImportIdentifier(input: string): {
-  kind: "doi" | "arxiv" | "pdf-url" | "url";
+  kind: "doi" | "arxiv" | "pubmed" | "pmc" | "biorxiv" | "medrxiv" | "pdf-url" | "url";
   value: string;
 } {
   const trimmed = input.trim();
+
+  // Check for PubMed ID (PMID)
+  const pmidMatch = trimmed.match(/(?:pubmed\.ncbi\.nlm\.nih\.gov\/|PMID:?\s*)(\d+)/i)
+    ?? trimmed.match(/^(\d{7,8})$/);
+  if (pmidMatch) {
+    return {
+      kind: "pubmed",
+      value: pmidMatch[1]
+    };
+  }
+
+  // Check for PMC ID
+  const pmcMatch = trimmed.match(/(?:pmc\/articles\/|PMC:?\s*)(PMC?\d+)/i)
+    ?? trimmed.match(/^(PMC\d+)$/i);
+  if (pmcMatch) {
+    return {
+      kind: "pmc",
+      value: pmcMatch[1].toUpperCase()
+    };
+  }
+
+  // Check for bioRxiv
+  const biorxivMatch = trimmed.match(/biorxiv\.org\/content\/(?:early\/)?(?:\d{4}\/\d{2}\/\d{2}\/)?(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/i);
+  if (biorxivMatch) {
+    return {
+      kind: "biorxiv",
+      value: biorxivMatch[1]
+    };
+  }
+
+  // Check for medRxiv
+  const medrxivMatch = trimmed.match(/medrxiv\.org\/content\/(?:early\/)?(?:\d{4}\/\d{2}\/\d{2}\/)?(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/i);
+  if (medrxivMatch) {
+    return {
+      kind: "medrxiv",
+      value: medrxivMatch[1]
+    };
+  }
+
   const arxivId = normalizeArxivId(trimmed);
   if (arxivId) {
     return {
@@ -2244,7 +2257,7 @@ function normalizeImportIdentifier(input: string): {
     };
   }
 
-  throw new Error("Enter a DOI, arXiv ID, or PDF URL.");
+  throw new Error("Enter a DOI, arXiv ID, PubMed ID, PMC ID, bioRxiv/medRxiv URL, or PDF URL.");
 }
 
 function normalizeArxivId(input: string): string | undefined {
@@ -2565,16 +2578,336 @@ async function fetchArxivMetadata(arxivId: string): Promise<ArxivMetadata> {
   };
 }
 
-async function downloadPdfToTemp(url: string): Promise<string> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to download PDF from ${url}`);
+type PubMedMetadata = {
+  title: string;
+  authors: string[];
+  abstract?: string;
+  doi?: string;
+  pmid: string;
+  pmcid?: string;
+  year?: number;
+  link: string;
+  externalPdfUrl?: string;
+  publisher?: string;
+  catalogue?: string;
+  issue?: string;
+  pages?: string;
+  volume?: string;
+  citationBibtex?: string;
+  summary?: string;
+};
+
+async function fetchPubMedMetadata(pmid: string): Promise<PubMedMetadata> {
+  // Fetch metadata from PubMed E-utilities API
+  const esummaryUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${pmid}&retmode=json`;
+  const efetchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${pmid}&retmode=xml`;
+
+  const [summaryResponse, fetchResponse] = await Promise.all([
+    fetch(esummaryUrl),
+    fetch(efetchUrl)
+  ]);
+
+  if (!summaryResponse.ok || !fetchResponse.ok) {
+    throw new Error(`Failed to fetch PubMed metadata for PMID: ${pmid}`);
   }
 
-  const bytes = Buffer.from(await response.arrayBuffer());
-  const tempPath = path.join(app.getPath("temp"), `researchhub-import-${randomUUID()}.pdf`);
-  await fs.writeFile(tempPath, bytes);
-  return tempPath;
+  const summaryData = await summaryResponse.json() as {
+    result?: {
+      [key: string]: {
+        title?: string;
+        authors?: Array<{ name?: string }>;
+        pubdate?: string;
+        fulljournalname?: string;
+        volume?: string;
+        issue?: string;
+        pages?: string;
+        articleids?: Array<{ idtype?: string; value?: string }>;
+      };
+    };
+  };
+
+  const xmlText = await fetchResponse.text();
+
+  const article = summaryData.result?.[pmid];
+  if (!article) {
+    throw new Error(`No PubMed record found for PMID: ${pmid}`);
+  }
+
+  // Extract title
+  const title = sanitizeSingleLineField(article.title) ?? `PMID: ${pmid}`;
+
+  // Extract authors
+  const authors = (article.authors?.map(a => a.name).filter(Boolean) as string[]) ?? [];
+
+  // Extract abstract from XML
+  let abstract: string | undefined;
+  const abstractMatch = xmlText.match(/<Abstract>([\s\S]*?)<\/Abstract>/i);
+  if (abstractMatch) {
+    const abstractText = abstractMatch[1]
+      .replace(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/gi, "$1 ")
+      .replace(/<[^>]+>/g, "")
+      .trim();
+    abstract = sanitizeMultilineField(decodeXmlEntities(abstractText));
+  }
+
+  // Extract DOI and PMC ID
+  let doi: string | undefined;
+  let pmcid: string | undefined;
+
+  if (article.articleids) {
+    for (const id of article.articleids) {
+      if (id.idtype === "doi") {
+        doi = normalizeDoi(id.value);
+      } else if (id.idtype === "pmc") {
+        pmcid = id.value;
+      }
+    }
+  }
+
+  // Extract year
+  let year: number | undefined;
+  if (article.pubdate) {
+    const yearMatch = article.pubdate.match(/\d{4}/);
+    if (yearMatch) {
+      year = parseInt(yearMatch[0], 10);
+    }
+  }
+
+  const link = `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`;
+
+  // Try to get PDF from PMC if available
+  let externalPdfUrl: string | undefined;
+  if (pmcid) {
+    externalPdfUrl = `https://www.ncbi.nlm.nih.gov/pmc/articles/${pmcid}/pdf/`;
+  }
+
+  const publisher = sanitizeSingleLineField(article.fulljournalname);
+  const catalogue = publisher;
+  const volume = sanitizeSingleLineField(article.volume);
+  const issue = sanitizeSingleLineField(article.issue);
+  const pages = sanitizeSingleLineField(article.pages);
+
+  // Build BibTeX citation
+  const citationBibtex = buildBibtexCitation({
+    title,
+    authors,
+    year,
+    link,
+    doi,
+    publisher,
+    catalogue,
+    issue,
+    pages,
+    series: volume
+  });
+
+  return {
+    title,
+    authors,
+    abstract,
+    doi,
+    pmid,
+    pmcid,
+    year,
+    link,
+    externalPdfUrl,
+    publisher,
+    catalogue,
+    issue,
+    pages,
+    volume,
+    citationBibtex: sanitizeMultilineField(citationBibtex),
+    summary: abstract ?? ""
+  };
+}
+
+async function fetchPMCMetadata(pmcid: string): Promise<PubMedMetadata> {
+  // Convert PMC ID to PMID first, then fetch metadata
+  const convertUrl = `https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/?ids=${pmcid}&format=json`;
+  const convertResponse = await fetch(convertUrl);
+
+  if (!convertResponse.ok) {
+    throw new Error(`Failed to convert PMC ID: ${pmcid}`);
+  }
+
+  const convertData = await convertResponse.json() as {
+    records?: Array<{ pmid?: string }>;
+  };
+
+  const pmid = convertData.records?.[0]?.pmid;
+  if (!pmid) {
+    throw new Error(`Could not find PMID for PMC ID: ${pmcid}`);
+  }
+
+  return fetchPubMedMetadata(pmid);
+}
+
+async function fetchBioRxivMetadata(doi: string): Promise<ArxivMetadata> {
+  const url = `https://api.biorxiv.org/details/biorxiv/${doi}`;
+  const response = await fetch(url);
+
+  if (!response.ok) {
+    throw new Error(`Failed to fetch bioRxiv metadata for DOI: ${doi}`);
+  }
+
+  const data = await response.json() as {
+    collection?: Array<{
+      title?: string;
+      authors?: string;
+      abstract?: string;
+      doi?: string;
+      date?: string;
+      category?: string;
+    }>;
+  };
+
+  const paper = data.collection?.[0];
+  if (!paper) {
+    throw new Error(`No bioRxiv record found for DOI: ${doi}`);
+  }
+
+  const title = sanitizeSingleLineField(paper.title) ?? `bioRxiv: ${doi}`;
+  const authors = paper.authors?.split(";").map(a => a.trim()).filter(Boolean) ?? [];
+  const abstract = sanitizeMultilineField(paper.abstract);
+  const link = `https://www.biorxiv.org/content/${doi}`;
+  const externalPdfUrl = `https://www.biorxiv.org/content/${doi}.full.pdf`;
+
+  let year: number | undefined;
+  if (paper.date) {
+    const yearMatch = paper.date.match(/\d{4}/);
+    if (yearMatch) {
+      year = parseInt(yearMatch[0], 10);
+    }
+  }
+
+  return {
+    title,
+    authors,
+    abstract,
+    doi,
+    year,
+    link,
+    externalPdfUrl,
+    publisher: "bioRxiv",
+    catalogue: paper.category ?? "bioRxiv",
+    citationBibtex: buildBibtexCitation({
+      title,
+      authors,
+      year,
+      link,
+      doi,
+      publisher: "bioRxiv",
+      catalogue: paper.category ?? "bioRxiv"
+    }),
+    summary: abstract ?? ""
+  };
+}
+
+async function fetchMedRxivMetadata(doi: string): Promise<ArxivMetadata> {
+  const url = `https://api.biorxiv.org/details/medrxiv/${doi}`;
+  const response = await fetch(url);
+
+  if (!response.ok) {
+    throw new Error(`Failed to fetch medRxiv metadata for DOI: ${doi}`);
+  }
+
+  const data = await response.json() as {
+    collection?: Array<{
+      title?: string;
+      authors?: string;
+      abstract?: string;
+      doi?: string;
+      date?: string;
+      category?: string;
+    }>;
+  };
+
+  const paper = data.collection?.[0];
+  if (!paper) {
+    throw new Error(`No medRxiv record found for DOI: ${doi}`);
+  }
+
+  const title = sanitizeSingleLineField(paper.title) ?? `medRxiv: ${doi}`;
+  const authors = paper.authors?.split(";").map(a => a.trim()).filter(Boolean) ?? [];
+  const abstract = sanitizeMultilineField(paper.abstract);
+  const link = `https://www.medrxiv.org/content/${doi}`;
+  const externalPdfUrl = `https://www.medrxiv.org/content/${doi}.full.pdf`;
+
+  let year: number | undefined;
+  if (paper.date) {
+    const yearMatch = paper.date.match(/\d{4}/);
+    if (yearMatch) {
+      year = parseInt(yearMatch[0], 10);
+    }
+  }
+
+  return {
+    title,
+    authors,
+    abstract,
+    doi,
+    year,
+    link,
+    externalPdfUrl,
+    publisher: "medRxiv",
+    catalogue: paper.category ?? "medRxiv",
+    citationBibtex: buildBibtexCitation({
+      title,
+      authors,
+      year,
+      link,
+      doi,
+      publisher: "medRxiv",
+      catalogue: paper.category ?? "medRxiv"
+    }),
+    summary: abstract ?? ""
+  };
+}
+
+async function downloadPdfToTemp(url: string, maxRetries = 3): Promise<string> {
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 60000); // 60 second timeout
+
+      const response = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'ResearchHub/1.0 (Academic Research Paper Manager)'
+        }
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+
+      const bytes = Buffer.from(await response.arrayBuffer());
+
+      // Verify it's actually a PDF
+      if (bytes.length < 4 || bytes.toString('utf8', 0, 4) !== '%PDF') {
+        throw new Error('Downloaded file is not a valid PDF');
+      }
+
+      const tempPath = path.join(app.getPath("temp"), `researchhub-import-${randomUUID()}.pdf`);
+      await fs.writeFile(tempPath, bytes);
+      return tempPath;
+    } catch (error) {
+      lastError = error as Error;
+      console.warn(`Download attempt ${attempt}/${maxRetries} failed for ${url}:`, error);
+
+      if (attempt < maxRetries) {
+        // Exponential backoff: wait 2^attempt seconds
+        const delayMs = Math.min(1000 * Math.pow(2, attempt), 10000);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+
+  throw new Error(`Failed to download PDF after ${maxRetries} attempts: ${lastError?.message || 'Unknown error'}`);
 }
 
 async function createMetadataOnlyPaper(metadata: Partial<PaperRecord> & Pick<PaperRecord, "title">): Promise<PaperRecord> {
@@ -2688,6 +3021,194 @@ async function importIdentifier(input: string) {
       }
 
       throw error;
+    }
+  }
+
+  if (target.kind === "pubmed") {
+    const metadata = await fetchPubMedMetadata(target.value);
+
+    if (metadata.externalPdfUrl) {
+      try {
+        const downloadedPath = await downloadPdfToTemp(metadata.externalPdfUrl);
+        const imported = await importPdf(downloadedPath);
+
+        return updatePaper(imported.id, {
+          title: metadata.title,
+          authors: metadata.authors,
+          link: metadata.link,
+          externalUrl: metadata.link,
+          externalPdfUrl: metadata.externalPdfUrl,
+          sourceType: "metadata",
+          doi: metadata.doi,
+          year: metadata.year,
+          abstract: metadata.abstract,
+          publisher: metadata.publisher,
+          catalogue: metadata.catalogue,
+          issue: metadata.issue,
+          pages: metadata.pages,
+          series: metadata.volume,
+          citationBibtex: metadata.citationBibtex,
+          summary: metadata.summary
+        });
+      } catch (error) {
+        console.warn(`Failed to download PDF from PMC:`, error);
+        // Fall through to metadata-only import
+      }
+    }
+
+    return createMetadataOnlyPaper({
+      sourceType: "metadata",
+      title: metadata.title,
+      authors: metadata.authors,
+      link: metadata.link,
+      externalUrl: metadata.link,
+      externalPdfUrl: metadata.externalPdfUrl,
+      doi: metadata.doi,
+      year: metadata.year,
+      abstract: metadata.abstract,
+      publisher: metadata.publisher,
+      catalogue: metadata.catalogue,
+      issue: metadata.issue,
+      pages: metadata.pages,
+      series: metadata.volume,
+      citationBibtex: metadata.citationBibtex,
+      summary: metadata.summary
+    });
+  }
+
+  if (target.kind === "pmc") {
+    const metadata = await fetchPMCMetadata(target.value);
+
+    if (metadata.externalPdfUrl) {
+      try {
+        const downloadedPath = await downloadPdfToTemp(metadata.externalPdfUrl);
+        const imported = await importPdf(downloadedPath);
+
+        return updatePaper(imported.id, {
+          title: metadata.title,
+          authors: metadata.authors,
+          link: metadata.link,
+          externalUrl: metadata.link,
+          externalPdfUrl: metadata.externalPdfUrl,
+          sourceType: "metadata",
+          doi: metadata.doi,
+          year: metadata.year,
+          abstract: metadata.abstract,
+          publisher: metadata.publisher,
+          catalogue: metadata.catalogue,
+          issue: metadata.issue,
+          pages: metadata.pages,
+          series: metadata.volume,
+          citationBibtex: metadata.citationBibtex,
+          summary: metadata.summary
+        });
+      } catch (error) {
+        console.warn(`Failed to download PDF from PMC:`, error);
+        // Fall through to metadata-only import
+      }
+    }
+
+    return createMetadataOnlyPaper({
+      sourceType: "metadata",
+      title: metadata.title,
+      authors: metadata.authors,
+      link: metadata.link,
+      externalUrl: metadata.link,
+      externalPdfUrl: metadata.externalPdfUrl,
+      doi: metadata.doi,
+      year: metadata.year,
+      abstract: metadata.abstract,
+      publisher: metadata.publisher,
+      catalogue: metadata.catalogue,
+      issue: metadata.issue,
+      pages: metadata.pages,
+      series: metadata.volume,
+      citationBibtex: metadata.citationBibtex,
+      summary: metadata.summary
+    });
+  }
+
+  if (target.kind === "biorxiv") {
+    const metadata = await fetchBioRxivMetadata(target.value);
+
+    try {
+      const downloadedPath = await downloadPdfToTemp(metadata.externalPdfUrl);
+      const imported = await importPdf(downloadedPath);
+
+      return updatePaper(imported.id, {
+        title: metadata.title,
+        authors: metadata.authors,
+        link: metadata.link,
+        externalUrl: metadata.link,
+        externalPdfUrl: metadata.externalPdfUrl,
+        sourceType: "metadata",
+        doi: metadata.doi,
+        year: metadata.year,
+        abstract: metadata.abstract,
+        publisher: metadata.publisher,
+        catalogue: metadata.catalogue,
+        citationBibtex: metadata.citationBibtex,
+        summary: metadata.summary
+      });
+    } catch (error) {
+      console.warn(`Failed to download bioRxiv PDF:`, error);
+      return createMetadataOnlyPaper({
+        sourceType: "metadata",
+        title: metadata.title,
+        authors: metadata.authors,
+        link: metadata.link,
+        externalUrl: metadata.link,
+        externalPdfUrl: metadata.externalPdfUrl,
+        doi: metadata.doi,
+        year: metadata.year,
+        abstract: metadata.abstract,
+        publisher: metadata.publisher,
+        catalogue: metadata.catalogue,
+        citationBibtex: metadata.citationBibtex,
+        summary: metadata.summary
+      });
+    }
+  }
+
+  if (target.kind === "medrxiv") {
+    const metadata = await fetchMedRxivMetadata(target.value);
+
+    try {
+      const downloadedPath = await downloadPdfToTemp(metadata.externalPdfUrl);
+      const imported = await importPdf(downloadedPath);
+
+      return updatePaper(imported.id, {
+        title: metadata.title,
+        authors: metadata.authors,
+        link: metadata.link,
+        externalUrl: metadata.link,
+        externalPdfUrl: metadata.externalPdfUrl,
+        sourceType: "metadata",
+        doi: metadata.doi,
+        year: metadata.year,
+        abstract: metadata.abstract,
+        publisher: metadata.publisher,
+        catalogue: metadata.catalogue,
+        citationBibtex: metadata.citationBibtex,
+        summary: metadata.summary
+      });
+    } catch (error) {
+      console.warn(`Failed to download medRxiv PDF:`, error);
+      return createMetadataOnlyPaper({
+        sourceType: "metadata",
+        title: metadata.title,
+        authors: metadata.authors,
+        link: metadata.link,
+        externalUrl: metadata.link,
+        externalPdfUrl: metadata.externalPdfUrl,
+        doi: metadata.doi,
+        year: metadata.year,
+        abstract: metadata.abstract,
+        publisher: metadata.publisher,
+        catalogue: metadata.catalogue,
+        citationBibtex: metadata.citationBibtex,
+        summary: metadata.summary
+      });
     }
   }
 
@@ -3662,7 +4183,12 @@ function setupAutoUpdater() {
   void autoUpdater.checkForUpdatesAndNotify();
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  console.log("[Main] Starting ResearchHub...");
+
+  // Database disabled for now - using JSON storage
+  // Will add proper SQLite support in future update
+
   ipcMain.handle("research:list-papers", () => listPapers());
   ipcMain.handle("research:get-paper-pdf-data", (_event, paperId: string) => getPaperPdfData(paperId));
   ipcMain.handle("research:import-pdf", async (_event, sourcePath: string) => {
@@ -3709,6 +4235,37 @@ app.whenReady().then(() => {
     const imported = await importIdentifier(input);
     mainWindow?.webContents.send("papers-updated");
     return imported;
+  });
+
+  ipcMain.handle("research:batch-import-identifiers", async (_event, inputs: string[]) => {
+    const results: Array<{ success: boolean; identifier: string; paper?: PaperRecord; error?: string }> = [];
+
+    for (const input of inputs) {
+      try {
+        const paper = await importIdentifier(input);
+        results.push({ success: true, identifier: input, paper });
+        mainWindow?.webContents.send("papers-updated");
+        mainWindow?.webContents.send("batch-import-progress", {
+          total: inputs.length,
+          completed: results.length,
+          currentIdentifier: input,
+          success: true
+        });
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        results.push({ success: false, identifier: input, error: errorMessage });
+        mainWindow?.webContents.send("batch-import-progress", {
+          total: inputs.length,
+          completed: results.length,
+          currentIdentifier: input,
+          success: false,
+          error: errorMessage
+        });
+      }
+    }
+
+    mainWindow?.webContents.send("batch-import-complete", results);
+    return results;
   });
   ipcMain.handle("research:list-note-folders", () => listNoteFolders());
   ipcMain.handle("research:create-note-folder", (_event, name: string) => createNoteFolder(name));

@@ -23,6 +23,26 @@
   --transition: 0.15s ease;
 }
 
+/* Dark Mode */
+[data-theme="dark"] {
+  --bg-primary: #1a1a2e;
+  --bg-secondary: #16161f;
+  --bg-tertiary: #202030;
+  --border: #2d2d3f;
+  --text-primary: #e1e4e8;
+  --text-secondary: #8b92a0;
+  --text-tertiary: #5a5f6d;
+  --accent: #6366f1;
+  --accent-hover: #7678f2;
+  --accent-light: #252540;
+  --danger: #ef4444;
+  --danger-light: #3d1f1f;
+  --success: #22c55e;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 12px 24px rgba(0, 0, 0, 0.5);
+}
+
 *,
 *::before,
 *::after {
@@ -71,17 +91,43 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
-.sidebar-import-actions {
+.logo-and-theme {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
 }
 
 .app-logo {
   font-size: 18px;
   font-weight: 700;
-  margin-bottom: 16px;
   letter-spacing: -0.3px;
+}
+
+.theme-toggle {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 18px;
+  transition: all var(--transition);
+}
+
+.theme-toggle:hover {
+  background: var(--hover-bg);
+  border-color: var(--accent);
+  transform: scale(1.05);
+}
+
+.sidebar-import-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 /* ── Buttons ────────────────────────────────────────────────────── */
@@ -434,6 +480,41 @@ body {
   border-right: none;
 }
 
+/* Grid mode - 2-column card layout */
+.library-grid.is-grid-mode {
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-auto-rows: min-content;
+  gap: 16px;
+  align-content: start;
+}
+
+.library-grid.is-grid-mode .library-grid-header {
+  margin-bottom: 4px;
+}
+
+.library-grid.is-grid-mode .paper-card {
+  width: 100%;
+  min-height: 200px;
+}
+
+/* Responsive grid for wider viewports */
+@media (min-width: 900px) {
+  .library-grid.is-grid-mode {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .library-grid.is-grid-mode .library-grid-header {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 1400px) {
+  .library-grid.is-grid-mode {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
 .library-reader-pane {
   min-width: 0;
   height: 100%;
@@ -478,8 +559,14 @@ body {
 .library-grid-header {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   padding: 8px 4px;
+}
+
+.header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
 }
 
 .library-grid-header h2 {
@@ -590,6 +677,101 @@ body {
   background: var(--accent);
   border-radius: 2px;
   transition: width 0.3s;
+}
+
+/* ── Paper Grid View ───────────────────────────────────────────────── */
+
+.paper-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+  padding: 20px;
+}
+
+.paper-grid .paper-card {
+  flex-direction: column;
+  height: 240px;
+}
+
+.paper-grid .paper-card-body {
+  padding-right: 0;
+  width: 100%;
+}
+
+.paper-grid .paper-card-actions {
+  top: 12px;
+  right: 12px;
+  flex-direction: row;
+}
+
+.paper-grid .paper-card h3 {
+  font-size: 15px;
+  -webkit-line-clamp: 3;
+  margin-bottom: 8px;
+}
+
+.paper-grid .paper-meta {
+  -webkit-line-clamp: 2;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow: hidden;
+}
+
+/* ── View Toggle ───────────────────────────────────────────────────── */
+
+.view-toggle {
+  display: inline-flex;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+  padding: 3px;
+}
+
+.view-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.view-toggle-btn:hover {
+  color: var(--text-primary);
+}
+
+.view-toggle-btn.active {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ── Theme Toggle ──────────────────────────────────────────────────── */
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  background: var(--bg-tertiary);
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.theme-toggle:hover {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
 }
 
 /* ── PDF Viewer ─────────────────────────────────────────────────── */

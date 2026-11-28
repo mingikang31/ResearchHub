@@ -282,6 +282,12 @@ declare global {
       removeWatchFolder: (watchFolderId: string) => Promise<WatchFolderRecord[]>;
       pickFolder: () => Promise<string | null>;
       importIdentifier: (input: string) => Promise<PaperRecord>;
+      batchImportIdentifiers: (inputs: string[]) => Promise<Array<{
+        success: boolean;
+        identifier: string;
+        paper?: PaperRecord;
+        error?: string;
+      }>>;
       exportCitations: (paperIds: string[], format: "bibtex" | "ris") => Promise<string>;
       saveCitationsToFile: (paperIds: string[], format: "bibtex" | "ris") => Promise<string | null>;
       copyText: (text: string) => Promise<void>;
