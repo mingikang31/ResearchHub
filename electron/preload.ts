@@ -147,6 +147,9 @@ contextBridge.exposeInMainWorld("researchAPI", {
   createBackup: (passphrase?: string) => safeInvoke("research:create-backup", passphrase),
   restoreBackup: (passphrase?: string) => safeInvoke("research:restore-backup", passphrase),
   getCitationGraph: (paperId: string) => safeInvoke("research:get-citation-graph", paperId),
+  discoverSearch: (request: unknown) => safeInvoke("research:discover-search", request),
+  discoverLatest: (request: unknown) => safeInvoke("research:discover-latest", request),
+  discoverWorks: (request: unknown) => safeInvoke("research:discover-works", request),
   getNoteLinkGraph: (folder: string, fileName: string) =>
     safeInvoke("research:get-note-link-graph", folder, fileName),
   listNoteFolders: () => safeInvoke("research:list-note-folders"),

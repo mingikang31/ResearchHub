@@ -1,782 +1,272 @@
-# ResearchHub (macOS desktop app)
-
-ResearchHub is a local-first desktop application for organizing research papers, extracting metadata from PDFs, annotating highlights, and exploring scholarly content. Built with Electron, React, and TypeScript for a native macOS experience.
-
-## Core Features
-
-### 📥 **Advanced Paper Import System**
-
-ResearchHub supports multiple import methods and sources:
-
-#### **Direct PDF Import**
-- Drag-and-drop from Finder
-- Browse Files picker
-- Automatic metadata extraction (title, authors, DOI, references)
-
-#### **Import from Academic Databases**
-The app can fetch papers directly from these sources using identifiers or URLs:
-
-- **arXiv** - Preprint server for physics, CS, math, etc.
-  - Format: `2301.12345`, `https://arxiv.org/abs/2301.12345`
-  - Fetches metadata from arXiv API and page scraping
-  - Downloads PDF automatically
-  - Includes DOI linking when available
-
-- **PubMed (NCBI)** - Biomedical literature database
-  - Format: `12345678`, `PMID:12345678`, `https://pubmed.ncbi.nlm.nih.gov/12345678/`
-  - Fetches comprehensive metadata from E-utilities API
-  - Includes abstract, MeSH terms, journal information
-  - Attempts PDF download from PubMed Central (PMC) when available
-
-- **PubMed Central (PMC)** - Free full-text archive
-  - Format: `PMC1234567`, `https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1234567/`
-  - Direct PDF download when available
-  - Converts PMC ID to PMID for metadata fetching
-
-- **bioRxiv** - Biology preprint server
-  - Format: `10.1101/2023.01.01.123456`, `https://www.biorxiv.org/content/10.1101/2023.01.01.123456`
-  - Uses bioRxiv API for metadata
-  - Downloads full PDF
-  - Tracks preprint categories
-
-- **medRxiv** - Medical/health sciences preprint server
-  - Format: `10.1101/2023.01.01.123456`, `https://www.medrxiv.org/content/10.1101/2023.01.01.123456`
-  - Same API as bioRxiv for consistency
-  - Clinical and health sciences focus
-
-- **DOI (Digital Object Identifier)** - Universal paper identifier
-  - Format: `10.1234/example`, `https://doi.org/10.1234/example`
-  - Fetches metadata from Crossref API
-  - Attempts to find and download PDF when available
-  - Works as fallback for most published papers
-
-- **Direct PDF URLs** - Any publicly accessible PDF
-  - Downloads and processes the file
-  - Attempts metadata extraction from PDF content
-
-#### **Batch Import**
-- Import multiple papers at once from a list of identifiers
-- Progress tracking for each import
-- Detailed success/failure reporting
-- Continues processing even if some imports fail
-
-#### **Download Reliability Features**
-- **Automatic retry logic** with exponential backoff (up to 3 attempts)
-- **Timeout protection** (60 seconds per attempt)
-- **PDF validation** to ensure downloads are valid
-- **Detailed error messages** for troubleshooting
-- **Professional User-Agent** header for API compliance
-
-### 📚 **Library Management**
-
-- **Category System** with color coding
-  - Create, rename, delete categories
-  - Drag-and-drop papers between categories
-  - Filter by category
-  - Default "Uncategorized" category
-
-- **Reading Progress Tracking**
-  - View count per paper
-  - Time spent reading (auto-tracked)
-  - Scroll position/page progress
-  - Progress indicators on paper cards
-  - Analytics dashboard
-
-- **Paper Cards** display:
-  - Title and authors
-  - Publication year
-  - Category color bar
-  - Reading statistics
-  - Progress bar
-
-### 📖 **PDF Reading & Annotation**
-
-- Built-in PDF reader with zoom controls
-- Text and area highlighting
-- Annotation comments per highlight
-- Persistent storage of all highlights
-- Page navigation and search
-
-### 🤖 **AI Research Assistant**
-
-- Q&A against paper content (requires API key)
-- Multiple AI provider support:
-  - OpenAI (GPT-4, GPT-4o, GPT-5.4)
-  - Anthropic Claude (Sonnet 4, Opus 4, Haiku)
-  - Google Gemini (2.5 Flash, 2.5 Pro)
-  - xAI Grok (Grok 4)
-  - DeepSeek
-- Context-aware responses from paper text
-- Multi-paper comparison queries
-- Configurable models per provider
-
-### 🔍 **Search & Discovery**
-
-- **Library Search** - Full-text and semantic search across your papers
-- **Scholarly Search** - OpenAlex + Crossref integration for finding new papers
-- **Discovery Feed** - Topic-based recent works from OpenAlex
-- **Duplicate Detection** - Automatic identification and merging
-- **Citation Export** - BibTeX and RIS formats
-
-### 📝 **Note-Taking System**
-
-- Markdown-based notebooks
-- Folder organization
-- Wiki-style linking between notes and papers
-- Backlink tracking
-- Full CRUD operations (create, read, update, delete)
-
-### 🔬 **Advanced Features**
-
-- **Projects** - Group papers and notes by research project
-  - Task management per project
-  - Deadline tracking
-  - Progress visualization
-
-- **Citation Graphs** - Visualize paper relationships
-- **Saved Searches** - Bookmark and monitor search queries
-- **Watch Folders** - Auto-import PDFs from specified directories
-- **Backup/Restore** - Optional encrypted backups
-
-### ⚙️ **System Integration**
-
-- Native macOS application menus
-- Keyboard shortcuts throughout
-- Auto-updater for production builds
-- Offline-first architecture (no internet required for core features)
-
-## Tech Stack
-
-### Core Technologies
-- **Electron 30** - Desktop application framework
-- **React 19** - UI library
-- **TypeScript 6** - Type-safe development
-- **Vite 8** - Fast build tooling
-- **Node.js** - Backend runtime
-
-### Key Libraries
-- **pdf-parse** - PDF text and metadata extraction
-- **pdfjs-dist** - PDF rendering (Mozilla's PDF.js)
-- **react-pdf** - React PDF viewer components
-- **react-markdown** - Markdown rendering for notes
-- **rehype-katex** & **remark-math** - LaTeX math equation support
-- **electron-updater** - Auto-update functionality
-
-### Data Storage
-- **JSON file persistence** in Electron user data directory
-  - Papers metadata: `researchhub-data.json`
-  - PDF files: `papers/` subfolder
-  - Notebooks: `notebooks/` subfolder
-  - Categories, highlights, projects stored in main JSON
-
-### API Integrations
-- **arXiv API** - Preprint metadata and PDFs
-- **PubMed E-utilities** - Biomedical literature metadata
-- **PubMed Central** - Free full-text access
-- **bioRxiv/medRxiv API** - Preprint servers
-- **Crossref API** - DOI resolution and metadata
-- **OpenAlex** - Scholarly search and discovery
-- **Multiple AI providers** - OpenAI, Anthropic, Google, xAI, DeepSeek
-
-## Architecture & Code Organization
-
-### Project Structure
-
-```
-ResearchHub/
-├── electron/               # Electron main process code
-│   ├── main.ts            # Core backend logic, IPC handlers, paper import
-│   ├── knowledge.ts       # Search, deduplication, graph algorithms
-│   ├── preload.ts         # IPC bridge between main and renderer
-│   └── tsconfig.json      # TypeScript config for Electron
-├── src/                   # React frontend code
-│   ├── App.tsx            # Main application component
-│   ├── types.ts           # TypeScript type definitions
-│   ├── styles.css         # Global styles
-│   ├── components/        # Reusable UI components
-│   │   ├── PaperCard.tsx
-│   │   ├── PDFViewer.tsx
-│   │   ├── Sidebar.tsx
-│   │   └── icons.tsx
-│   ├── views/             # Main view components
-│   │   ├── LibraryView.tsx      # Paper library grid/list
-│   │   ├── NotebooksView.tsx    # Note-taking interface
-│   │   ├── AIView.tsx           # AI chat interface
-│   │   ├── SearchView.tsx       # Scholarly search
-│   │   ├── DiscoveryView.tsx    # Discovery feed
-│   │   ├── ExplorerView.tsx     # Advanced exploration
-│   │   └── KnowledgeSearchView.tsx
-│   └── modals/            # Modal dialogs
-│       ├── PaperModal.tsx
-│       ├── CategoryModal.tsx
-│       └── AISettingsModal.tsx
-├── data/                  # Runtime data storage (user data directory in production)
-├── dist/                  # Built React app
-├── dist-electron/         # Built Electron code
-└── release/               # Production builds (DMG, ZIP)
-```
-
-### Key Files Explained
-
-#### `electron/main.ts` (Core Backend - ~4400 lines)
-The heart of the application containing:
-
-**Paper Import Functions:**
-- `importPdf()` - Process local PDF files
-- `importIdentifier()` - Import from DOI, arXiv, PubMed, etc.
-- `normalizeImportIdentifier()` - Parse and classify identifiers
-- `fetchArxivMetadata()` - arXiv API integration
-- `fetchPubMedMetadata()` - PubMed E-utilities integration
-- `fetchPMCMetadata()` - PubMed Central integration
-- `fetchBioRxivMetadata()` - bioRxiv API integration
-- `fetchMedRxivMetadata()` - medRxiv API integration
-- `downloadPdfToTemp()` - Robust PDF downloading with retry logic
-- `createMetadataOnlyPaper()` - Create paper entry without PDF
-
-**Metadata Enhancement:**
-- `enrichFromCrossref()` - Fetch metadata from Crossref API
-- `extractPdfMetadata()` - Parse PDF for title, authors, DOI
-- `extractDoi()` - Extract DOI from text
-- `buildBibtexCitation()` - Generate BibTeX citations
-- `fetchBibtexFromDoi()` - Fetch official BibTeX from DOI.org
-
-**Category & Organization:**
-- `listCategories()`, `createCategory()`, `updateCategory()`, `deleteCategory()`
-- `movePaperToCategory()` - Assign papers to categories
-
-**Highlights & Annotations:**
-- `listHighlights()`, `addHighlight()`, `deleteHighlight()`
-
-**AI Integration:**
-- `askAI()` - Single paper Q&A
-- `askAIMulti()` - Multi-paper comparison
-- `askOpenAICompatible()` - OpenAI API calls
-- `askAnthropic()` - Anthropic Claude API calls
-- `askGemini()` - Google Gemini API calls
-
-**Search & Discovery:**
-- `searchScholarly()` - Query OpenAlex and Crossref
-- `discoveryFeed()` - Topic-based paper recommendations
-- `searchLibrary()` - Full-text and semantic search in local library
-
-**Data Management:**
-- `readStore()`, `writeStore()` - JSON file persistence
-- `listPapers()`, `updatePaper()`, `deletePaper()`
-- `createBackup()`, `restoreBackup()` - Encrypted backup system
-
-**IPC Handlers:** ~60+ handlers registered with `ipcMain.handle()`
-
-#### `electron/knowledge.ts` (Advanced Features - ~900 lines)
-- `buildLibrarySearchResults()` - Full-text search implementation
-- `buildDuplicateGroups()` - Duplicate detection algorithm
-- `buildCitationGraph()` - Citation relationship mapping
-- `buildNoteLinkGraph()` - Note linking and backlinks
-- `buildRisCitation()` - RIS format export
-
-#### `src/App.tsx` (Main UI Component - ~2000+ lines)
-- View routing (Library, Notebooks, AI, Search, Discovery, Explorer)
-- Paper selection and PDF loading
-- Category management UI
-- Modal management
-- Global state management (papers, categories, selected items)
-
-#### `src/types.ts` (Type Definitions - ~320 lines)
-Complete TypeScript interfaces for:
-- `PaperRecord` - Paper metadata structure
-- `Category` - Category definition
-- `SavedHighlight` - Highlight/annotation structure
-- `ProjectRecord` - Research project structure
-- `ScholarlyResult` - External search results
-- `AIAnswer` - AI response format
-- `window.researchAPI` - Complete IPC API surface
-
-### IPC Communication Pattern
-
-The app uses Electron's IPC (Inter-Process Communication) for frontend-backend communication:
-
-```typescript
-// Frontend (React) calls backend via preload bridge
-const paper = await window.researchAPI.importIdentifier("10.1234/example");
-
-// Preload (electron/preload.ts) bridges the call
-importIdentifier: (input: string) => ipcRenderer.invoke("research:import-identifier", input)
-
-// Main process (electron/main.ts) handles the request
-ipcMain.handle("research:import-identifier", async (_event, input: string) => {
-  const imported = await importIdentifier(input);
-  mainWindow?.webContents.send("papers-updated"); // Notify frontend
-  return imported;
-});
-```
-
-### Data Flow
-
-1. **Import Request** → User provides identifier/PDF
-2. **Identifier Recognition** → Parse and classify input type
-3. **Metadata Fetching** → Query appropriate API (arXiv, PubMed, etc.)
-4. **PDF Download** → Fetch PDF if available (with retry logic)
-5. **PDF Processing** → Extract text and metadata using pdf-parse
-6. **Metadata Merging** → Combine API metadata with PDF-extracted data
-7. **Storage** → Save to JSON store and copy PDF to papers folder
-8. **UI Update** → Notify frontend, refresh paper list
-
-### Error Handling Strategy
-
-- All async operations wrapped in try-catch
-- Graceful fallbacks (e.g., metadata-only papers when PDF fails)
-- User-friendly error messages
-- Retry logic for network operations
-- Validation of downloaded PDFs
-- Logging to console for debugging
-
-## Development
-
-### Run locally
+# ResearchHub
+
+A local-first macOS desktop app for collecting, reading, annotating and understanding research papers, with AI help that uses your own API key. Built with Electron, React and TypeScript. Everything (PDFs, metadata, notes) stays on your Mac.
+
+The design takes cues from [Research by UNMS](https://un.ms/research): a warm, paper-like library with color-coded categories, a full-width reader with an info panel and AI side panel, and a topic-based discovery page.
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Using the app](#using-the-app)
+- [Build and run](#build-and-run)
+- [Where your data lives](#where-your-data-lives)
+- [Project layout](#project-layout)
+- [Known bugs and limitations](#known-bugs-and-limitations)
+- [What to build next](#what-to-build-next)
+- [Troubleshooting](#troubleshooting)
+- [Changelog](#changelog)
+
+---
+
+## Features
+
+### Library
+- **Collections page** for All papers, Recent, Reading list and each category: large title, stats (papers, reading list, finished, total reading time), and frequent-author chips that filter the view.
+- **Cards or list layout**, cards tinted by category color, with year, authors, time read and a reading-progress ring.
+- **Filter** by title, author, year, DOI or publisher (press `/`), and **sort** by recently opened, recently added, title or year.
+- **Categories**: create, rename, recolor and delete them; drag a card onto a sidebar category to file it. New items are filed into the category you are viewing.
+- **Reading list**: bookmark any paper from its card, its menu, or the reader.
+- **Per-paper actions menu**: edit details, reading list, Ask AI, explore citations, copy BibTeX/RIS, save a citation file, delete (with confirmation).
+
+### Adding papers
+- **PDF files** from the picker (`⌘O`) or by dragging them anywhere into the window.
+- **Identifiers and links**: arXiv IDs/links, DOIs, PubMed IDs (`PMID:…`), PMC IDs, bioRxiv/medRxiv DOIs, and direct PDF URLs. Paste several, one per line, to batch-import.
+- **Metadata review** after a PDF import, prefilled from the PDF.
+- **Watch folders**: PDFs saved into a watched folder are imported automatically (Settings → Watch folders).
+
+### Reader
+- Full-width PDF reader with a breadcrumb title bar (`My Library › ● Category › Paper`).
+- **Only nearby pages render**, so long PDFs open quickly. Floating controls show the page number (type to jump) and zoom (buttons, `+`/`−`/`0`, or pinch).
+- **Reading position**: "Continue at page N" when you reopen a paper. **Reading progress** updates as you scroll, and reading time counts only while the window is focused.
+- **Highlighter and sticky notes**: select text and pick one of five colors, or choose **Note** to highlight it and pin a sticky note in the margin. **Click any highlight** to open its note, or start one if it has none. Notes sit in the margin on the side where their passage is (left or right of the page), aligned with it, joined by a connector line, and arranged automatically so they never overlap. Notes show only your text, clamped to a few lines until you edit them. The **⋯** button opens the quoted passage, color, Ask AI and delete. An empty note disappears when you leave it. Hide or show all margin notes from the floating controls; narrow windows use a single right-hand margin. Sticky notes are separate from the Markdown notes in the side panel.
+- **Select text** for AI actions too: *Explain*, *Define*, *Why it matters* (sent to the AI panel) or *Copy*.
+- **Side panel** with four tabs:
+  - **Details**: inline-editable metadata (category, title, year, authors, abstract, link, DOI, ISBN, publisher, catalogue, issue, pages, series, custom BibTeX) plus reading stats.
+  - **Highlights**: every highlight and sticky note in reading order; click one to jump to it.
+  - **Notes**: a Markdown note for this paper, autosaved into the "Paper Notes" notebook with a link back to the paper.
+  - **Ask AI**: chat grounded in this paper's text.
+- Link-only items (no local PDF) show an abstract card with *Open source* / *Open PDF online*.
+
+### Notebooks
+- Folder tree of Markdown notes with note counts and inline create/rename/delete.
+- Write, Split or Preview modes. The editor autosaves (`⌘S` saves now) and shows Saved / Edited / Saving status.
+- Wiki links: `[[Note name]]`, `[[paper:Title]]`; paper embeds: `{{paper:Title}}`; math with KaTeX (`$x^2$`). Links and backlinks are listed under the preview.
+
+### Search
+- **Full-text** search over titles, abstracts, extracted PDF text, notes and highlights; **semantic** search for related ideas.
+- **Saved searches** that re-run on click and report how many new matches appeared.
+
+### Discover
+- **Latest for you**: a newest-first feed built from your followed topics and categories, pulled from **arXiv, PubMed and OpenAlex** (plus Crossref if enabled). You choose the window (past week, month, 3 months or year). Results must mention a topic in their title or abstract, and topics are interleaved so narrow ones aren't crowded out.
+- **Search** with a scope switch:
+  - **Papers** across arXiv, PubMed, OpenAlex and Crossref (toggle sources), sorted by relevance or newest.
+  - **Authors** from OpenAlex and **ORCID**, showing affiliation, ORCID iD, works, citations and topics, with **Latest papers** by that researcher.
+  - **Journals** and venues from OpenAlex, with **Latest papers** from each.
+- **Google Scholar** opens in your browser for the same query. It has no public API, so it can't be searched from inside the app.
+- **Topic chips** grouped by field. **Follow** a topic to add it to your feed and get a new-results count.
+- Results show source, publication date, venue and citations, and are marked **In library** when you already have them. **Add to library** imports by arXiv ID, PubMed ID or DOI.
+
+### Citation explorer
+- A radial graph around a focus paper showing papers it cites that are in your library, closely related papers, and external references (by DOI). Click a library node to re-center on it.
+- Grouped lists below with *Focus* / *Open* actions and keyword themes.
+
+### Assistant
+- Pick one or more context papers, then ask questions, compare, find agreements and disagreements, or draft a literature review.
+- Providers: OpenAI, Anthropic, Google Gemini, xAI and DeepSeek, each with preset or custom model IDs. Keys are set in Settings → AI models.
+
+### General
+- Light, dark, or follow-the-system appearance; a collapsible sidebar (`⌘\`); native macOS title bar with traffic lights.
+- Duplicate detection and merge (Settings → Duplicates).
+- Backup and restore, optionally encrypted with a passphrase (Settings → Backup).
+- Keyboard: `⌘1`–`⌘6` switch views, `⌘K` search, `/` filter the library, `⌘N` new note, `⌘S` save note, `⌘,` settings.
+
+---
+
+## Using the app
+
+1. **Add papers.** Click **Add item** (top right) and choose PDFs, or paste arXiv IDs, DOIs or links. You can also drop PDFs on the window.
+2. **Organize.** Create categories with **New category +** in the sidebar, then drag cards onto them or pick a category in a paper's **Details**. Bookmark papers to build a **Reading list**.
+3. **Read.** Click a card. Use the round buttons in the title bar to bookmark, cite, open the source, or open the **Details / Notes / Ask AI** panel. Select text in the PDF to have the AI explain it.
+4. **Set up AI** (optional). Open **Settings → AI models**, choose a provider and model, and paste your API key.
+5. **Take notes.** Use the reader's **Notes** tab for per-paper notes, or **Notebooks** for anything else. Link papers with `[[paper:Title]]`.
+6. **Find more.** **Search** looks inside your library; **Discover** searches the wider literature and topic feeds.
+
+---
+
+## Build and run
+
+**Requirements:** macOS, Node.js 20+, npm.
 
 ```bash
-npm install
-npm run dev
+npm install          # also rebuilds better-sqlite3 for Electron (postinstall)
+npm run dev          # Vite dev server + Electron with hot reload
 ```
 
-This starts:
-1. Vite dev server on port 5173 (React frontend)
-2. Electron app with hot reload
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start Vite on :5173 and launch Electron against it |
+| `npm start` | Build everything and launch Electron on the built files (no dev server) |
+| `npm run build` | Build the renderer (`dist/`) and main process (`dist-electron/`) |
+| `npm run typecheck` | Type-check the renderer and the main process |
+| `npm run dist` | Package a macOS `.dmg`/`.zip` with electron-builder into `release/` |
+| `npm run dist:mas` | Package for the Mac App Store target |
+| `npm run rebuild` | Rebuild native modules (`better-sqlite3`) for the installed Electron |
 
-### Production build
+**Releases.** `.github/workflows/release-macos.yml` builds and publishes on `v*` tags. Signing and notarization need the repository secrets `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`. Also set `build.publish.owner`/`repo` in `package.json`; they are still placeholders.
 
-```bash
-npm run build
-npm start
+---
+
+## Where your data lives
+
+All data is in Electron's user-data folder: `~/Library/Application Support/researchhub/`
+
+| Path | Contents |
+| --- | --- |
+| `researchhub-data.json` | Library: papers, categories, highlights, saved searches, watch folders |
+| `papers/` | Imported PDFs (`<paper-id>.pdf`) |
+| `notebooks/<notebook>/<note>.md` | Notes as plain Markdown |
+| `researchhub-data.corrupt-*.json` | Backup of a damaged store file, written before automatic recovery |
+| `researchhub-data.pre-legacy-import-*.json` | Backup taken before importing the legacy `data/` folder |
+| `.legacy-data-imported` | Marker so the one-time legacy import runs only once |
+
+Preferences (theme, layout, AI keys and models, the optional OpenAlex key) are stored in the app's local storage. Highlights and sticky notes are stored with the library in `researchhub-data.json`.
+
+**Legacy data.** Earlier builds kept the library in `./data/` inside the project. On first launch, ResearchHub copies those papers, PDFs, categories, highlights and notebooks into the folder above. It is additive: nothing in `./data/` is modified or deleted, and existing records with the same ID win. You can delete `./data/` once you have confirmed everything is there.
+
+**Safety.** Store writes are atomic (temp file + rename) and queued, so overlapping saves cannot interleave. If the store file is damaged, it is backed up and the valid portion is recovered. If nothing can be recovered, the app shows an error instead of starting with an empty library that a later save would overwrite.
+
+---
+
+## Project layout
+
+```
+electron/
+  main.ts         Main process: window, menus, IPC handlers, JSON store, PDF parsing,
+                  identifier import (arXiv, DOI, PubMed, PMC, bioRxiv, medRxiv), AI providers,
+                  backups, watch folders, citation export
+  knowledge.ts    Library search (full-text + semantic), duplicates, citation graph
+  discover.ts     Discover search/feeds: arXiv, PubMed (E-utilities), OpenAlex, Crossref, ORCID
+  preload.ts      contextBridge → window.researchAPI (typed in src/types.ts)
+  database.ts     SQLite + FTS5 layer — written but NOT wired in (see below)
+  launcher.js     Entry point; works around node_modules/electron shadowing the built-in module
+src/
+  App.tsx         App state, data loading, actions, title bar and view routing
+  lib/            api.ts (IPC wrapper), ai.ts (providers, presets, prompts),
+                  format.ts, view.ts (types, palette, local prefs)
+  components/     Sidebar, PdfViewer, ChatPanel, PaperForm, Markdown, icons, ui (Modal,
+                  Menu, Segmented, Toast, ProgressRing, EmptyState, Spinner)
+  views/          LibraryView, ReaderView, NotebooksView, SearchView, DiscoverView,
+                  ExplorerView, AssistantView
+  modals/         Add item, import review, category, prompt/confirm, Settings
+  notebookLinks.ts  [[wiki link]] and {{paper:…}} resolution for notes
+  styles.css      Design tokens (light/dark) and all component styles
 ```
 
-Builds both renderer and main process, then starts the app.
+The renderer talks to the main process only through `window.researchAPI` (see `src/types.ts`). Each method maps to an `ipcMain.handle("research:…")` channel in `electron/main.ts`.
 
-### Build Electron TypeScript only
+---
 
-```bash
-npm run build:electron
-```
+## Known bugs and limitations
 
-Compiles `electron/` TypeScript files to `dist-electron/`.
+- **Highlights are text-only and single-page.** A selection that spans two pages is highlighted on the first page only, and area highlights (figures, equations) aren't supported yet. Highlight positions come from pdf.js's text layer, so scanned PDFs without a text layer can't be highlighted.
+- **One-word topics are ambiguous in Discover.** A category named "Diffusion" also matches papers on cultural or chemical diffusion. Follow a more specific topic (for example "diffusion models") for a cleaner feed, or turn off sources you don't need.
+- **OpenAlex has a small keyless budget** shared per network. Heavy use can hit rate limits; add a free key in Settings → General. PubMed and arXiv can also rate-limit bursts; the app retries once, then shows which source failed.
+- **AI chat is single-turn and in-memory.** Each question is sent on its own, without earlier turns, and conversations are lost when the app restarts.
+- **API keys are stored in plain text** in the renderer's local storage. They should move to the macOS Keychain via Electron `safeStorage`.
+- **Partial write serialization.** `updatePaper` and `updatePaperProgress` are serialized. Other read-modify-write paths (imports, category and project changes) are not, so two of them landing at the same moment can still drop one update. The file itself can no longer be corrupted.
+- **The whole JSON store is rewritten on every change.** That is fine for hundreds of papers but will slow down for very large libraries. `electron/database.ts` (SQLite/FTS5) was started but is not connected.
+- **Paper notes are matched by title.** Renaming a paper starts a new note file; the old one remains in "Paper Notes".
+- **Discover "Add to library"** imports by arXiv ID, PubMed ID or DOI. Records with none of these fall back to a landing-page URL, which may not be importable.
+- **AI model presets are dated** (for example, Claude Sonnet 4). Custom model IDs work, but the presets in `src/lib/ai.ts` should be refreshed.
+- **Electron 30 is end-of-life.** Upgrading past 32 also requires replacing `File.path` (used for drag-and-drop) with `webUtils.getPathForFile`.
+- **No automated tests.** Verification so far has been manual, plus scripted UI runs.
+- **The renderer bundle is about 1 MB** (pdf.js, KaTeX, markdown); views are not code-split yet.
 
-## API Reference
+---
 
-### Frontend API (window.researchAPI)
+## What to build next
 
-Complete IPC API available in React components:
+1. **Richer annotations**: area highlights (Option-drag over figures), highlights spanning pages, AI comment threads on a highlight, and exporting highlights and notes to Markdown.
+2. **Keychain storage for API keys** (`safeStorage`) and a "Test key" button.
+3. **Multi-turn AI conversations** with saved history per paper.
+4. **Move the store to SQLite** using `electron/database.ts`, with per-record writes and a migration from JSON.
+5. **Serialize all store mutations** (or move to SQLite transactions) to remove the remaining lost-update race.
+6. **Reading-list ordering and goals**, and a "continue reading" shelf on the library page.
+7. **Category descriptions and nesting** (sub-categories).
+8. **Tests**: unit tests for `knowledge.ts` and the identifier parsers, plus a Playwright Electron smoke test.
+9. **Upgrade Electron** and refresh the AI model presets.
 
-#### Paper Management
-```typescript
-// List all papers
-listPapers(): Promise<PaperRecord[]>
-
-// Get PDF binary data for rendering
-getPaperPdfData(paperId: string): Promise<Uint8Array | null>
-
-// Import from local PDF file
-importPdf(sourcePath: string): Promise<PaperRecord>
-
-// Import from DOI, arXiv, PubMed, bioRxiv, medRxiv, PMC, or URL
-importIdentifier(input: string): Promise<PaperRecord>
-
-// Batch import multiple identifiers (NEW)
-batchImportIdentifiers(inputs: string[]): Promise<Array<{
-  success: boolean;
-  identifier: string;
-  paper?: PaperRecord;
-  error?: string;
-}>>
-
-// Update paper metadata
-updatePaper(paperId: string, patch: PaperPatch): Promise<PaperRecord>
-
-// Delete paper and its PDF
-deletePaper(paperId: string): Promise<void>
-
-// Open native file picker for PDFs
-pickPdfs(): Promise<string[]>
-
-// Update reading progress tracking
-updatePaperProgress(paperId: string, progress: {
-  views?: number;
-  timeSpentSeconds?: number;
-  readingProgress?: number;
-  lastOpenedAt?: string;
-}): Promise<PaperRecord | null>
-```
-
-#### Categories
-```typescript
-listCategories(): Promise<Category[]>
-createCategory(name: string, color: string): Promise<Category[]>
-updateCategory(categoryId: string, name: string, color: string): Promise<Category[]>
-deleteCategory(categoryId: string): Promise<Category[]>
-movePaperToCategory(paperId: string, categoryId: string): Promise<PaperRecord>
-```
-
-#### Highlights & Annotations
-```typescript
-listHighlights(paperId: string): Promise<SavedHighlight[]>
-addHighlight(paperId: string, highlight: SavedHighlight): Promise<SavedHighlight[]>
-deleteHighlight(paperId: string, highlightId: string): Promise<SavedHighlight[]>
-```
-
-#### Search & Discovery
-```typescript
-// Search external scholarly databases
-searchScholarly(query: string): Promise<ScholarlyResult[]>
-
-// Get topic-based discovery feed
-discoveryFeed(topic: string): Promise<DiscoveryItem[]>
-
-// Search local library (full-text or semantic)
-searchLibrary(query: string, mode?: "fulltext" | "semantic"): Promise<LibrarySearchResult[]>
-
-// Find potential duplicates
-listDuplicateGroups(): Promise<DuplicateGroup[]>
-
-// Merge duplicate papers
-mergeDuplicateGroup(canonicalPaperId: string, duplicatePaperIds: string[], patch?: PaperPatch): Promise<PaperRecord>
-```
-
-#### AI Assistant
-```typescript
-// Ask question about a single paper
-askAI(paperId: string, question: string, options?: AskAIOptions): Promise<AIAnswer>
-
-// Ask question across multiple papers
-askAIMulti(paperIds: string[], question: string, options?: AskAIOptions): Promise<AIAnswer>
-
-// AI providers: "openai", "anthropic", "gemini", "xai", "deepseek"
-type AskAIOptions = {
-  provider?: AIProvider;
-  model?: string;
-  apiKey?: string;
-}
-```
-
-#### Citations & Export
-```typescript
-// Get citation relationships
-getCitationGraph(paperId: string): Promise<CitationGraph>
-
-// Export citations to string
-exportCitations(paperIds: string[], format: "bibtex" | "ris"): Promise<string>
-
-// Save citations to file (opens save dialog)
-saveCitationsToFile(paperIds: string[], format: "bibtex" | "ris"): Promise<string | null>
-
-// Copy text to clipboard
-copyText(text: string): Promise<void>
-```
-
-#### Projects
-```typescript
-listProjects(): Promise<ProjectRecord[]>
-createProject(name: string, description?: string): Promise<ProjectRecord[]>
-updateProject(projectId: string, patch: Partial<ProjectRecord>): Promise<ProjectRecord[]>
-deleteProject(projectId: string): Promise<ProjectRecord[]>
-addPaperToProject(projectId: string, paperId: string): Promise<ProjectRecord[]>
-removePaperFromProject(projectId: string, paperId: string): Promise<ProjectRecord[]>
-createProjectTask(projectId: string, title: string, linkedPaperIds?: string[], dueAt?: string): Promise<ProjectRecord[]>
-updateProjectTask(projectId: string, taskId: string, patch: Partial<ProjectTask>): Promise<ProjectRecord[]>
-deleteProjectTask(projectId: string, taskId: string): Promise<ProjectRecord[]>
-```
-
-#### Notebooks
-```typescript
-listNoteFolders(): Promise<string[]>
-createNoteFolder(name: string): Promise<string[]>
-renameNoteFolder(oldName: string, newName: string): Promise<string[]>
-deleteNoteFolder(name: string): Promise<string[]>
-listNoteFiles(folder: string): Promise<string[]>
-createNoteFile(folder: string, title: string): Promise<string[]>
-renameNoteFile(folder: string, oldName: string, newName: string): Promise<string[]>
-deleteNoteFile(folder: string, fileName: string): Promise<string[]>
-getNoteContent(folder: string, fileName: string): Promise<string>
-saveNoteContent(folder: string, fileName: string, content: string): Promise<void>
-getNoteLinkGraph(folder: string, fileName: string): Promise<NoteLinkGraph>
-```
-
-#### Backup & System
-```typescript
-createBackup(passphrase?: string): Promise<string | null>
-restoreBackup(passphrase?: string): Promise<boolean>
-getUpdateStatus(): Promise<string>
-openExternal(url: string): Promise<void>
-onMenuEvent(channel: string, callback: (...args: unknown[]) => void): () => void
-```
-
-### Event Listeners
-
-The main process can send events to the renderer:
-
-```typescript
-// Paper list was updated
-mainWindow.webContents.send("papers-updated")
-
-// Batch import progress update
-mainWindow.webContents.send("batch-import-progress", {
-  total: number,
-  completed: number,
-  currentIdentifier: string,
-  success: boolean,
-  error?: string
-})
-
-// Batch import completed
-mainWindow.webContents.send("batch-import-complete", results)
-```
-
-## Deployment
-
-### Signed macOS bundle + auto-update
-
-Create packaged macOS binaries:
-
-```bash
-npm run dist
-```
-
-For App Store target (MAS):
-
-```bash
-npm run dist:mas
-```
-
-GitHub Actions workflow: `.github/workflows/release-macos.yml`
-
-Required repository secrets for signing and notarization:
-
-- `CSC_LINK`
-- `CSC_KEY_PASSWORD`
-- `APPLE_ID`
-- `APPLE_APP_SPECIFIC_PASSWORD`
-- `APPLE_TEAM_ID`
-
-Also update `build.publish.owner` and `build.publish.repo` in `package.json` to your GitHub release repository.
+---
 
 ## Troubleshooting
 
-### Common Issues
-
-#### "Cannot read properties of null (reading 'sendWithPromise')" Error
-This error indicates the Electron IPC bridge isn't properly initialized. Usually caused by:
-- Preload script not loading correctly
-- Renderer process trying to use API before it's ready
-- Stale build files
-
-**Fix:**
+**`npm run dev` fails with "Electron failed to install correctly" or Electron won't start.** The Electron binary download may have been skipped. Run:
 ```bash
-# Clean and rebuild
-rm -rf dist dist-electron
-npm run build:electron
-npm run dev
+node node_modules/electron/install.js
 ```
 
-#### PDF Import Fails
-- **Check PDF file**: Ensure it's a valid PDF (starts with `%PDF`)
-- **Network issues**: For URL imports, check your internet connection
-- **Timeout**: Large files may exceed 60s timeout - try again
-- **Protected PDFs**: Some PDFs are behind paywalls or access restrictions
-
-#### Missing Metadata
-- Some PDFs don't contain embedded metadata
-- Use DOI/PubMed import for better metadata
-- Manually edit paper details via Edit button
-
-#### AI Features Not Working
-- Ensure you have a valid API key configured
-- Check API key has sufficient credits/quota
-- Verify network connectivity
-- Try different AI provider if one is down
-
-### Data Storage Locations
-
-Data is stored in the Electron user data directory:
-
-**macOS:** `~/Library/Application Support/ResearchHub/`
-- `papers/` - Imported PDF files
-- `researchhub-data.json` - Paper metadata, categories, highlights, projects
-- `notebooks/` - Markdown note files
-
-**Development Mode:** Uses `./data/` in project root
-
-### Resetting the App
-
-To start fresh (deletes all data):
+**Native module error mentioning `better-sqlite3` / `NODE_MODULE_VERSION`.**
 ```bash
-# macOS
-rm -rf ~/Library/Application\ Support/ResearchHub/
-
-# Or just the data file to keep PDFs
-rm ~/Library/Application\ Support/ResearchHub/researchhub-data.json
+npm run rebuild
 ```
 
-### Debug Mode
+**Port 5173 already in use.** `npm run dev` frees it automatically. If not: `lsof -ti tcp:5173 | xargs kill -9`.
 
-Enable verbose logging:
+**"Your library file is damaged and could not be recovered".** The file is left untouched, and a copy is saved next to it as `researchhub-data.corrupt-<timestamp>.json`. Restore from a backup (Settings → Backup), or repair the JSON by hand. A file that is valid JSON followed by stray characters is repaired automatically.
+
+**Start fresh** (deletes your library):
 ```bash
-# Set environment variable before running
-DEBUG=* npm run dev
+rm -rf ~/Library/Application\ Support/researchhub
 ```
 
-## Contributing
-
-When contributing or extending the codebase:
-
-1. **Run TypeScript compilation** after changes to `electron/` files
-2. **Test import flows** with various identifier types
-3. **Check error handling** for network failures
-4. **Verify IPC handler** registration if adding new APIs
-5. **Update types.ts** when adding new API methods
-6. **Document new features** in this README
-
-## Future Enhancements
-
-See the "Future Enhancements (Post-MVP)" section below for planned features including:
-- Grid/list view toggle for library
-- Dark mode support
-- Enhanced PDF viewer controls
-- Full-text search across all papers
-- Reading queue/reading list
-- Cloud sync (optional, encrypted)
-- Collaborative annotations
-- PDF OCR for scanned papers
-- Citation export improvements
-
 ---
 
-# 🚀 Implementation Roadmap
+## Changelog
 
-This section outlines the comprehensive improvement plan to align the app with the original vision and enhance overall quality.
+Newest first. Each entry says what changed, why, and where, so later work can pick up the context.
 
-## Recent Improvements (Latest Session)
+### 2026-11-28 — Sticky-note polish
+- **Options behind a toggle.** Sticky notes show only their text, clamped to about five lines until edited. A **⋯** button reveals the quoted passage, color, page, Ask AI and delete; the tray folds away when focus leaves the note.
+- **Click a highlight to open its note.** Clicking a highlight focuses its note, or opens a blank one, and turns margin notes on if they were hidden. The old highlight popover was removed. Empty notes close when you leave them.
+- **Two-margin auto layout.** `layoutNotes()` in `src/components/PdfViewer.tsx` places each note on the side where its passage starts and stacks notes so they never overlap. A note switches sides only if staying would push it more than `max(140px, 1.6 × note height)` below its passage. Below a reader width of 980px (`DUAL_MARGIN_MIN_WIDTH`), it uses one right-hand margin. Connectors run to whichever side the note is on.
+- Files: `src/components/PdfViewer.tsx` (layout, `StickyNote`), `src/styles.css` (`.sticky-note`, `.sticky-toggle`, `.sticky-options`).
 
-### ✅ Enhanced Paper Import System
-- **NEW: PubMed/PMID Support** - Import biomedical papers directly from PubMed
-- **NEW: PMC Support** - Import from PubMed Central with PDF downloads
-- **NEW: bioRxiv Support** - Import biology preprints with full metadata
-- **NEW: medRxiv Support** - Import medical preprints with full metadata
-- **NEW: Batch Import** - Import multiple papers at once with progress tracking
-- **IMPROVED: Download Reliability** - Automatic retry with exponential backoff (3 attempts)
-- **IMPROVED: Error Handling** - Better error messages and validation
-- **IMPROVED: Identifier Recognition** - Smarter parsing of various ID formats
+### 2026-11-28 — Highlights, multi-source Discover, UI fixes
+- **Highlighter and sticky notes.** There are five highlight colors, and each highlight can carry a margin note. Highlights are stored through the existing `addHighlight`/`deleteHighlight` IPC as `content: { kind: "rh-text-v1", text, color }`, `position: { pageNumber, rects }` (rects are page-relative fractions) and `comment: { text: note }`. `addHighlight` is now an upsert (same id replaces) and is serialized with `withStoreLock`. A Highlights tab in the reader panel lists all highlights. Files: `src/lib/highlights.ts`, `src/views/ReaderView.tsx` (`useHighlights`, `HighlightList`), `electron/main.ts`.
+- **Discover rebuilt** on a new `electron/discover.ts`:
+  - Paper search covers arXiv (Atom API), PubMed (E-utilities), OpenAlex and Crossref; author search covers OpenAlex and ORCID; journal search uses OpenAlex.
+  - "Latest for you" is built from followed topics and categories. It matches whole phrases, requires every part of a multi-part name like "A/B", and interleaves topics.
+  - Google Scholar is a link-out only, because it has no API.
+  - PubMed dates use the entrez (appeared) date. OpenAlex results are capped at today because its data includes future-dated records. A 429 response is retried; NCBI calls run in sequence.
+  - New IPC: `research:discover-search`, `discover-latest`, `discover-works`. Saved "topic" searches now count new results from this feed.
+  - Settings → General has an optional OpenAlex API key, since OpenAlex rate-limits anonymous use.
+- **Card menu fix.** Dropdown menus (`Menu` in `src/components/ui.tsx`) render in a portal with fixed positioning and flip upward near the bottom of the window. Neighboring cards no longer cover them, and "Delete paper" is reachable.
+- **Long titles.** Breadcrumb crumbs no longer shrink; the current title truncates with an ellipsis.
 
-### Previously Completed Features
+### 2026-11-28 — UI redesign and data-safety fixes
+- **Data safety** (`electron/main.ts`):
+  - Store writes are atomic (temp file + rename) and queued.
+  - A damaged store is backed up as `*.corrupt-*.json` and recovered; if it can't be recovered, the app reports an error instead of loading an empty library that a later save would persist.
+  - Store, PDFs and notes all live in `userData`. The repo's `./data/` folder is imported once and left untouched (marker file `.legacy-data-imported`).
+  - `updatePaper` and `updatePaperProgress` are serialized.
+  - `rawText` is no longer sent to the renderer.
+  - **Why:** a non-atomic write had corrupted the user's real store (a stray trailing `}`), and the app silently showed an empty library.
+- **Build and runtime fixes:**
+  - `pdfjs-dist` is pinned to 4.8.69 to match react-pdf; the worker version mismatch had stopped every PDF from rendering.
+  - `base: "./"` in `vite.config.ts`, because packaged builds would otherwise open blank under `file://`.
+  - `npm start` sets `RH_RENDERER=dist`.
+  - Navigation guards: external links open in the system browser, and `openExternal` only accepts http(s) and mailto.
+  - react-markdown now keeps `rh://` wiki links.
+  - The ⌘N, ⌘S and ⌘, menu events are wired up.
+- **Redesign, inspired by [Research by UNMS](https://un.ms/research):**
+  - Look: warm paper palette, serif display type, light/dark/system themes, native inset title bar.
+  - Navigation: sidebar with Recent, Reading list (new `readingList` field) and Discover, plus color-dot categories with drag-to-file; collection pages with tinted cards or a list.
+  - Reader: full width, with only nearby pages rendered, page tracking that drives `readingProgress`, a resume prompt, a selection toolbar, and a Details / Notes / Ask AI side panel.
+  - Other views: notebooks tree with Write/Split/Preview; Search and Discover split into separate views; radial citation graph; chat-style Assistant; tabbed Settings; batch identifier import.
+- **Code structure:** the 3,300-line `App.tsx` was split into `src/lib`, `src/components`, `src/views` and `src/modals`, and about 20 unused files from an abandoned refactor were deleted. The five session-log markdown files were merged into this README.
 
-#### A. Category System with Color Coding ✅
-- Full category management with visual color coding
-- Drag-and-drop papers between categories
-- Category filtering in library view
-- Default "Uncategorized" category
+### How these changes were verified
+Changes were checked by driving the real Electron app with Playwright (`playwright-core`'s `_electron`) against a **scratch copy** of the user's data, passed with `--user-data-dir`, so the real library was never touched. Each run clicked through the affected flows and took screenshots. For anything that touches stored data, test the same way: never point automated runs at `~/Library/Application Support/researchhub`.
 
-#### B. Reading Progress Tracking ✅
-- View count per paper
-- Time spent reading (auto-tracked)
-- Scroll position/page progress
-- Progress indicators on paper cards
-- Analytics dashboard
-
-#### C. macOS Native Integration ✅
-- Native application menu bar with standard menus
-- Keyboard shortcut handlers throughout app
-- Register as PDF file handler
-- Proper window management
-- macOS-style preferences window
-- Native dialogs
-
-#### D. Critical Bug Fixes & Stability ✅
-- PDF blob URL memory leak fixes
-- Error boundaries in React components
-- Retry logic and better fallbacks for PDF parsing
-- Loading states for async operations
-- User-friendly error messages
-- Input validation and sanitization
-- Offline detection and graceful degradation
-
-#### E. Enhanced AI Experience ✅
-- Multiple AI provider support (OpenAI, Anthropic, Google, xAI, DeepSeek)
-- Model selection per provider
-- Multi-paper comparison queries
-- Context-aware responses from paper text
-
----
-
-## Future Enhancements (Post-MVP)
-
-### Architecture Improvements:
-- [ ] Migrate from JSON to SQLite database for better performance
-- [ ] Implement background workers for PDF processing
-- [ ] Add full-text search with indexing
-- [ ] Implement proper state management (Zustand/Redux)
-
-### Features:
-- [ ] Canvas mode for visual concept mapping
-- [ ] Audio summaries (text-to-speech)
-- [ ] Citation export (BibTeX, EndNote, RIS)
-- [ ] Tags in addition to categories
-- [ ] Cloud sync (optional, encrypted)
-- [ ] Collaborative annotations (share highlights with team)
-- [ ] Advanced search filters (date range, author, citation count)
-- [ ] Reading recommendations based on library
-- [ ] PDF OCR for scanned papers
-- [ ] Reference extraction and linking
-
-### Polish:
-- [ ] Dark mode support
-- [ ] Customizable themes
-- [ ] Accessibility improvements (screen reader support, keyboard navigation)
-- [ ] Onboarding tutorial for new users
-- [ ] Animated transitions and micro-interactions
-- [ ] Export notes as PDF/Markdown
-- [ ] Print paper with annotations
-
----
-
-## Development Guidelines
-
-### Code Quality Standards:
-- Write TypeScript with strict mode enabled
-- Add JSDoc comments for complex functions
-- Use proper error handling (no silent failures)
-- Write unit tests for business logic
-- Keep components under 300 lines
-
-### Git Workflow:
-- Feature branches for each major improvement
-- Descriptive commit messages
-- Test before committing
-- Keep commits atomic and focused
-
-### Testing Checklist:
-- [ ] Import various PDF types (scanned, native, large files)
-- [ ] Test with empty library state
-- [ ] Test with 100+ papers (performance)
-- [ ] Test offline behavior
-- [ ] Test with different screen sizes
-- [ ] Test keyboard shortcuts
-- [ ] Test error scenarios (network failures, corrupt PDFs)
-
----
-
-## Success Metrics
-
-### Performance Targets:
-- App launch: < 2 seconds
-- PDF import: < 5 seconds for typical paper
-- Library load (100 papers): < 1 second
-- Search results: < 2 seconds
-- Memory usage: < 300MB for typical session
-
-### User Experience:
-- Zero data loss (auto-save, crash recovery)
-- Clear feedback for all actions
-- No UI freezing during operations
-- Intuitive navigation (minimal clicks to any feature)
-
----
-
-## Notes
-
-This roadmap prioritizes features that align with the core vision: a minimalist, offline-first research tool that helps academics understand and organize their papers. Implementation will be iterative with frequent testing and user feedback incorporation.

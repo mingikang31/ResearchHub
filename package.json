@@ -12,7 +12,7 @@
     "build": "npm run build:renderer && npm run build:electron",
     "dist": "npm run build && electron-builder --mac",
     "dist:mas": "npm run build && electron-builder --mac mas",
-    "start": "npm run build && electron .",
+    "start": "npm run build && RH_RENDERER=dist electron .",
     "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit",
     "rebuild": "electron-rebuild -f -w better-sqlite3"
   },
@@ -25,7 +25,7 @@
     "electron-updater": "^6.8.3",
     "katex": "^0.16.44",
     "pdf-parse": "^1.1.1",
-    "pdfjs-dist": "^4.4.168",
+    "pdfjs-dist": "4.8.69",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "react-markdown": "^10.1.0",

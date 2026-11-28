@@ -34,6 +34,7 @@ export type PaperRecord = {
   timeSpentSeconds: number;
   lastOpenedAt?: string;
   readingProgress: number;
+  readingList?: boolean;
 };
 
 export type LibrarySearchMode = "fulltext" | "semantic";
@@ -193,6 +194,70 @@ export type DiscoveryItem = {
   citationCount?: number;
 };
 
+export type DiscoverSource = "arxiv" | "pubmed" | "openalex" | "crossref";
+
+export type DiscoverPaper = {
+  id: string;
+  source: "arXiv" | "PubMed" | "OpenAlex" | "Crossref";
+  title: string;
+  authors: string[];
+  date?: string;
+  year?: number;
+  venue?: string;
+  abstract?: string;
+  url?: string;
+  pdfUrl?: string;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  citationCount?: number;
+  importId?: string;
+  topic?: string;
+};
+
+export type DiscoverAuthor = {
+  id: string;
+  source: "OpenAlex" | "ORCID";
+  name: string;
+  affiliations: string[];
+  orcid?: string;
+  openAlexId?: string;
+  worksCount?: number;
+  citedByCount?: number;
+  topics: string[];
+};
+
+export type DiscoverJournal = {
+  id: string;
+  name: string;
+  publisher?: string;
+  issn?: string;
+  type?: string;
+  worksCount?: number;
+  citedByCount?: number;
+  homepage?: string;
+};
+
+export type DiscoverError = { source: string; message: string };
+
+export type DiscoverSearchRequest = {
+  query: string;
+  scope: "papers" | "authors" | "journals";
+  sources?: DiscoverSource[];
+  sort?: "relevance" | "recent";
+  sinceDays?: number;
+  openAlexKey?: string;
+};
+
+export type DiscoverSearchResponse = {
+  papers: DiscoverPaper[];
+  authors: DiscoverAuthor[];
+  journals: DiscoverJournal[];
+  errors: DiscoverError[];
+};
+
+export type DiscoverPapersResponse = { papers: DiscoverPaper[]; errors: DiscoverError[] };
+
 export type AIAnswer = {
   answer: string;
   usedModel: string;
@@ -226,6 +291,7 @@ export type PaperPatch = {
   series?: string;
   citationBibtex?: string;
   summary?: string;
+  readingList?: boolean;
 };
 
 declare global {
@@ -294,6 +360,19 @@ declare global {
       createBackup: (passphrase?: string) => Promise<string | null>;
       restoreBackup: (passphrase?: string) => Promise<boolean>;
       getCitationGraph: (paperId: string) => Promise<CitationGraph>;
+      discoverSearch: (request: DiscoverSearchRequest) => Promise<DiscoverSearchResponse>;
+      discoverLatest: (request: {
+        topics: string[];
+        sources?: DiscoverSource[];
+        sinceDays?: number;
+        openAlexKey?: string;
+      }) => Promise<DiscoverPapersResponse>;
+      discoverWorks: (request: {
+        kind: "author" | "journal";
+        openAlexId?: string;
+        orcid?: string;
+        openAlexKey?: string;
+      }) => Promise<DiscoverPapersResponse>;
       getNoteLinkGraph: (folder: string, fileName: string) => Promise<NoteLinkGraph>;
 
       listNoteFolders: () => Promise<string[]>;

@@ -10,6 +10,8 @@ const cMapsDir = normalizePath(path.join(pdfjsDistPath, "cmaps"));
 const standardFontsDir = normalizePath(path.join(pdfjsDistPath, "standard_fonts"));
 
 export default defineConfig({
+  // Relative asset URLs so the built index.html works when Electron loads it via file://.
+  base: "./",
   plugins: [
     react(),
     viteStaticCopy({

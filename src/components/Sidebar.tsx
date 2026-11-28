@@ -1,199 +1,188 @@
-import type { Category, PaperRecord } from "../types";
+import { type ReactNode, useState } from "react";
+import type { Category } from "../types";
+import type { LibraryScope, ViewName } from "../lib/view";
+import { UNCATEGORIZED_ID } from "../lib/view";
 import {
-  IconBook,
-  IconNotebook,
-  IconSearch,
+  IconBookmark,
+  IconClock,
   IconCompass,
-  IconSparkle,
-  IconSettings,
-  IconImport,
-  IconPlus,
   IconEdit,
-  IconTrash,
+  IconGraph,
+  IconLibrary,
+  IconLogo,
+  IconMoon,
+  IconNotebook,
+  IconPanel,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+  IconSparkle,
+  IconSun,
+  IconTrash
 } from "./icons";
 
-type ViewMode = "library" | "notebooks" | "search" | "explorer" | "ai";
-
 type SidebarProps = {
-  viewMode: ViewMode;
-  setViewMode: (mode: ViewMode) => void;
-  papers: PaperRecord[];
+  view: ViewName;
+  scope: LibraryScope;
+  totalCount: number;
+  readingCount: number;
   categories: Category[];
-  selectedCategoryId: string | null;
-  setSelectedCategoryId: (id: string | null) => void;
-  draggedPaperId: string | null;
-  dragActive: boolean;
-  busy: boolean;
-  onImport: () => void;
-  onOpenAISettings: () => void;
-  onOpenCategoryModal: (categoryId?: string) => void;
+  categoryCounts: Record<string, number>;
+  isDraggingPaper: boolean;
+  isDark: boolean;
+  onNavigate: (view: ViewName) => void;
+  onSelectScope: (scope: LibraryScope) => void;
+  onNewCategory: () => void;
+  onEditCategory: (categoryId: string) => void;
   onDeleteCategory: (categoryId: string) => void;
-  onCategoryDrop: (categoryId: string) => void;
+  onDropPaper: (categoryId: string) => void;
+  onToggleTheme: () => void;
+  onOpenSettings: () => void;
+  onHide: () => void;
 };
 
-const NAV_ITEMS: Array<{ mode: ViewMode; label: string; Icon: typeof IconBook }> = [
-  { mode: "library", label: "Library", Icon: IconBook },
-  { mode: "notebooks", label: "Notebooks", Icon: IconNotebook },
-  { mode: "search", label: "Search", Icon: IconSearch },
-  { mode: "explorer", label: "Explorer", Icon: IconCompass },
-  { mode: "ai", label: "AI Assistant", Icon: IconSparkle },
-];
+export function Sidebar(props: SidebarProps) {
+  const {
+    view,
+    scope,
+    totalCount,
+    readingCount,
+    categories,
+    categoryCounts,
+    isDraggingPaper,
+    isDark
+  } = props;
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
 
-export function Sidebar({
-  viewMode,
-  setViewMode,
-  papers,
-  categories,
-  selectedCategoryId,
-  setSelectedCategoryId,
-  draggedPaperId,
-  dragActive,
-  busy,
-  onImport,
-  onOpenAISettings,
-  onOpenCategoryModal,
-  onDeleteCategory,
-  onCategoryDrop,
-}: SidebarProps) {
+  const inLibrary = view === "library" || view === "reader";
+  const scopeActive = (kind: LibraryScope["kind"], id?: string) =>
+    inLibrary && scope.kind === kind && (kind !== "category" || (scope.kind === "category" && scope.id === id));
+
+  const orderedCategories = [
+    ...categories.filter((category) => category.id !== UNCATEGORIZED_ID),
+    ...categories.filter((category) => category.id === UNCATEGORIZED_ID)
+  ];
+
+  const navButton = (
+    key: string,
+    label: string,
+    icon: ReactNode,
+    active: boolean,
+    onClick: () => void,
+    count?: number
+  ) => (
+    <button key={key} className={`nav-item ${active ? "active" : ""}`} onClick={onClick}>
+      {icon}
+      <span className="nav-label">{label}</span>
+      {count !== undefined && count > 0 && <span className="nav-count">{count}</span>}
+    </button>
+  );
+
   return (
-    <aside className="app-sidebar">
-      {/* ── Header ──────────────────────────────────────────────── */}
-      <div className="sidebar-header">
-        <div className="app-logo">
-          <span className="app-logo-mark">R</span>
-          <span className="app-logo-text">ResearchHub</span>
-        </div>
-        <button
-          className="btn-import"
-          onClick={onImport}
-          disabled={busy}
-          title="Import PDF (⌘O)"
-        >
-          <IconImport size={15} />
-          <span>Import PDF</span>
+    <aside className="sidebar">
+      <div className="sidebar-top drag">
+        <button className="icon-btn" onClick={props.onHide} title="Hide sidebar" aria-label="Hide sidebar">
+          <IconPanel />
         </button>
       </div>
 
-      {/* ── Categories ──────────────────────────────────────────── */}
-      <div className="sidebar-section">
-        <div className="section-label">
-          <span>Categories</span>
-          <button
-            className="btn-section-action"
-            onClick={() => onOpenCategoryModal()}
-            title="New category"
-            aria-label="New category"
-          >
-            <IconPlus size={12} />
+      <div className="sidebar-scroll">
+        <div className="brand">
+          <IconLogo size={22} />
+          ResearchHub
+        </div>
+
+        <nav className="nav-group" aria-label="Library">
+          {navButton("all", "All papers", <IconLibrary />, scopeActive("all"), () => props.onSelectScope({ kind: "all" }), totalCount)}
+          {navButton("recent", "Recent", <IconClock />, scopeActive("recent"), () => props.onSelectScope({ kind: "recent" }))}
+          {navButton("reading", "Reading list", <IconBookmark />, scopeActive("reading"), () => props.onSelectScope({ kind: "reading" }), readingCount)}
+          {navButton("discover", "Discover", <IconCompass />, view === "discover", () => props.onNavigate("discover"))}
+        </nav>
+
+        <nav className="nav-group" aria-label="Workspace">
+          {navButton("search", "Search", <IconSearch />, view === "search", () => props.onNavigate("search"))}
+          {navButton("notebooks", "Notebooks", <IconNotebook />, view === "notebooks", () => props.onNavigate("notebooks"))}
+          {navButton("assistant", "Assistant", <IconSparkle />, view === "assistant", () => props.onNavigate("assistant"))}
+          {navButton("explorer", "Citation explorer", <IconGraph />, view === "explorer", () => props.onNavigate("explorer"))}
+        </nav>
+
+        <div className="sidebar-heading">
+          <span>My library</span>
+          <button className="icon-btn sm" onClick={props.onNewCategory} title="New category" aria-label="New category">
+            <IconPlus size={14} />
           </button>
         </div>
-        <div className="category-list">
-          {/* All Papers */}
-          <div
-            className={`category-item ${selectedCategoryId === null ? "active" : ""}`}
-            onClick={() => setSelectedCategoryId(null)}
-            onDragOver={(e) => {
-              if (draggedPaperId) { e.preventDefault(); e.currentTarget.classList.add("drag-over"); }
-            }}
-            onDragLeave={(e) => e.currentTarget.classList.remove("drag-over")}
-            onDrop={(e) => {
-              e.preventDefault();
-              e.currentTarget.classList.remove("drag-over");
-            }}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => e.key === "Enter" && setSelectedCategoryId(null)}
-          >
-            <div className="category-dot" style={{ backgroundColor: "#6366f1" }} />
-            <span className="category-name">All Papers</span>
-            <span className="category-count">{papers.length}</span>
-          </div>
 
-          {/* User-defined categories */}
-          {categories.map((cat) => (
+        <div className="nav-group">
+          {orderedCategories.map((category) => (
             <div
-              key={cat.id}
-              className={`category-item ${selectedCategoryId === cat.id ? "active" : ""}`}
-              onClick={() => setSelectedCategoryId(cat.id)}
-              onDragOver={(e) => {
-                if (draggedPaperId) { e.preventDefault(); e.currentTarget.classList.add("drag-over"); }
+              key={category.id}
+              className={`category-row ${dropTarget === category.id ? "drop-target" : ""}`}
+              onDragOver={(event) => {
+                if (!isDraggingPaper) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                setDropTarget(category.id);
               }}
-              onDragLeave={(e) => e.currentTarget.classList.remove("drag-over")}
-              onDrop={(e) => {
-                e.preventDefault();
-                e.currentTarget.classList.remove("drag-over");
-                void onCategoryDrop(cat.id);
+              onDragLeave={() => setDropTarget((current) => (current === category.id ? null : current))}
+              onDrop={(event) => {
+                if (!isDraggingPaper) return;
+                event.preventDefault();
+                event.stopPropagation();
+                setDropTarget(null);
+                props.onDropPaper(category.id);
               }}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => e.key === "Enter" && setSelectedCategoryId(cat.id)}
             >
-              <div className="category-dot" style={{ backgroundColor: cat.color }} />
-              <span className="category-name">{cat.name}</span>
-              <span className="category-count">
-                {papers.filter((p) => p.categoryId === cat.id).length}
-              </span>
-              {cat.id !== "uncategorized" && (
-                <div className="category-actions">
+              <button
+                className={`nav-item ${scopeActive("category", category.id) ? "active" : ""}`}
+                onClick={() => props.onSelectScope({ kind: "category", id: category.id })}
+              >
+                <span className="category-dot" style={{ background: category.color }} />
+                <span className="nav-label">{category.name}</span>
+                <span className="nav-count">{categoryCounts[category.id] ?? 0}</span>
+              </button>
+              {category.id !== UNCATEGORIZED_ID && (
+                <div className="row-actions">
                   <button
-                    className="btn-cat-action"
-                    onClick={(e) => { e.stopPropagation(); onOpenCategoryModal(cat.id); }}
+                    className="icon-btn sm"
                     title="Edit category"
-                    aria-label="Edit category"
+                    aria-label={`Edit ${category.name}`}
+                    onClick={() => props.onEditCategory(category.id)}
                   >
-                    <IconEdit size={11} />
+                    <IconEdit size={13} />
                   </button>
                   <button
-                    className="btn-cat-action btn-cat-delete"
-                    onClick={(e) => { e.stopPropagation(); void onDeleteCategory(cat.id); }}
+                    className="icon-btn sm"
                     title="Delete category"
-                    aria-label="Delete category"
+                    aria-label={`Delete ${category.name}`}
+                    onClick={() => props.onDeleteCategory(category.id)}
                   >
-                    <IconTrash size={11} />
+                    <IconTrash size={13} />
                   </button>
                 </div>
               )}
             </div>
           ))}
         </div>
-      </div>
-
-      {/* ── Navigation ──────────────────────────────────────────── */}
-      <nav className="sidebar-nav" aria-label="Main navigation">
-        {NAV_ITEMS.map(({ mode, label, Icon }) => (
-          <button
-            key={mode}
-            className={`nav-item ${viewMode === mode ? "active" : ""}`}
-            onClick={() => setViewMode(mode)}
-            aria-current={viewMode === mode ? "page" : undefined}
-          >
-            <Icon size={15} />
-            <span>{label}</span>
-          </button>
-        ))}
-      </nav>
-
-      {/* ── Footer ──────────────────────────────────────────────── */}
-      <div className="sidebar-footer">
-        <button
-          className="btn-settings-footer"
-          onClick={onOpenAISettings}
-          title="AI & Settings"
-        >
-          <IconSettings size={14} />
-          <span>Settings</span>
+        <button className="new-category-btn" onClick={props.onNewCategory}>
+          New category <IconPlus size={12} />
         </button>
       </div>
 
-      {/* ── Drop overlay ────────────────────────────────────────── */}
-      {dragActive && (
-        <div className="drop-overlay" aria-live="polite">
-          <div className="drop-overlay-content">
-            <IconImport size={36} />
-            <span>Drop PDF to import</span>
-          </div>
-        </div>
-      )}
+      <div className="sidebar-footer">
+        <button className="nav-item" onClick={props.onOpenSettings}>
+          <IconSettings />
+          <span className="nav-label">Settings</span>
+        </button>
+        <button
+          className="icon-btn"
+          onClick={props.onToggleTheme}
+          title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+          aria-label="Toggle theme"
+        >
+          {isDark ? <IconSun /> : <IconMoon />}
+        </button>
+      </div>
     </aside>
   );
 }

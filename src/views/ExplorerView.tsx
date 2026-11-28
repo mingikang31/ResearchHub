@@ -1,206 +1,247 @@
 import { useMemo, useState } from "react";
-import type { CitationGraph, PaperRecord } from "../types";
-import {
-  compareAlphabetical,
-  sortPapersAlphabetically
-} from "../sorting";
+import type { CitationGraph, CitationGraphNode, PaperRecord } from "../types";
+import { formatPaperSubtitle } from "../lib/format";
+import { compareAlphabetical, sortPapersAlphabetically } from "../sorting";
+import { EmptyState, Spinner } from "../components/ui";
+import { IconExternal, IconGraph, IconRefresh, IconSearch } from "../components/icons";
 
 type ExplorerViewProps = {
   papers: PaperRecord[];
-  selectedPaperId: string | null;
-  setSelectedPaperId: (paperId: string) => void;
+  focusId: string | null;
   graph: CitationGraph | null;
+  loading: boolean;
+  onFocus: (paperId: string) => void;
   onRefresh: () => void;
-  onOpenExternal: (url: string) => void;
   onOpenPaper: (paperId: string) => void;
+  onOpenExternal: (url: string) => void;
 };
 
-function truncateLabel(value: string): string {
-  return value.length > 90 ? `${value.slice(0, 87)}...` : value;
+const KIND_ORDER: Record<CitationGraphNode["kind"], number> = { focus: 0, library: 1, related: 2, reference: 3 };
+const KIND_COLOR: Record<CitationGraphNode["kind"], string> = {
+  focus: "var(--accent)",
+  library: "#3e63dd",
+  related: "#d18f1f",
+  reference: "var(--text-3)"
+};
+const KIND_LABEL: Record<CitationGraphNode["kind"], string> = {
+  focus: "Focus paper",
+  library: "Cited, in your library",
+  related: "Closely related",
+  reference: "External reference"
+};
+
+function truncate(value: string, max: number) {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-function formatPaperSubtitle(paper: PaperRecord): string {
-  const byline = paper.authors.length ? paper.authors.slice(0, 3).join(", ") : "Unknown authors";
-  return paper.year ? `${byline} · ${paper.year}` : byline;
-}
-
-export function ExplorerView({
-  papers,
-  selectedPaperId,
-  setSelectedPaperId,
+function RadialGraph({
   graph,
-  onRefresh,
-  onOpenExternal,
-  onOpenPaper
-}: ExplorerViewProps) {
-  const [paperQuery, setPaperQuery] = useState("");
-  const nodeLabelMap = new Map((graph?.nodes ?? []).map((node) => [node.id, node.label]));
-  const selectedPaper = papers.find((paper) => paper.id === selectedPaperId) ?? null;
-  const filteredPapers = useMemo(() => {
-    const trimmed = paperQuery.trim().toLowerCase();
-    if (!trimmed) {
-      return sortPapersAlphabetically(papers);
-    }
+  onNodeClick
+}: {
+  graph: CitationGraph;
+  onNodeClick: (node: CitationGraphNode) => void;
+}) {
+  const width = 1080;
+  const height = 540;
+  const cx = width / 2;
+  const cy = height / 2;
+  const focus = graph.nodes.find((node) => node.kind === "focus");
+  const others = [...graph.nodes]
+    .filter((node) => node.kind !== "focus")
+    .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || compareAlphabetical(a.label, b.label));
+  const relationByTarget = new Map(graph.edges.map((edge) => [edge.target, edge.relation]));
 
-    return sortPapersAlphabetically(
-      papers.filter((paper) => {
-        const haystack = `${paper.title}\n${paper.authors.join(" ")}\n${paper.year ?? ""}`.toLowerCase();
-        return haystack.includes(trimmed);
-      })
-    );
-  }, [paperQuery, papers]);
-  const sortedClusters = useMemo(
-    () => [...(graph?.clusters ?? [])].sort((left, right) => compareAlphabetical(left, right)),
-    [graph]
-  );
-  const sortedNodes = useMemo(
-    () =>
-      [...(graph?.nodes ?? [])].sort((left, right) => compareAlphabetical(left.label, right.label)),
-    [graph]
-  );
-  const sortedEdges = useMemo(
-    () =>
-      [...(graph?.edges ?? [])].sort((left, right) => {
-        const leftSource = nodeLabelMap.get(left.source) ?? left.source;
-        const rightSource = nodeLabelMap.get(right.source) ?? right.source;
-        const sourceCompare = compareAlphabetical(leftSource, rightSource);
-        if (sourceCompare !== 0) {
-          return sourceCompare;
-        }
-
-        const leftTarget = nodeLabelMap.get(left.target) ?? left.target;
-        const rightTarget = nodeLabelMap.get(right.target) ?? right.target;
-        return compareAlphabetical(leftTarget, rightTarget);
-      }),
-    [graph, nodeLabelMap]
-  );
+  const positioned = others.map((node, index) => {
+    const angle = -Math.PI / 2 + (index / Math.max(others.length, 1)) * Math.PI * 2;
+    return { node, x: cx + Math.cos(angle) * 250, y: cy + Math.sin(angle) * 200, angle };
+  });
 
   return (
-    <div className="search-view">
-      <div className="view-header">
-        <h2>Citation & Related Work Explorer</h2>
-        <p className="view-subtitle">
-          Inspect the strongest local citation links, closely related papers, topic clusters, and extracted reference nodes.
-        </p>
-      </div>
+    <svg className="graph-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Citation graph">
+      {positioned.map(({ node, x, y }) => (
+        <line
+          key={`edge-${node.id}`}
+          x1={cx}
+          y1={cy}
+          x2={x}
+          y2={y}
+          stroke={KIND_COLOR[node.kind]}
+          strokeOpacity={0.45}
+          strokeWidth={1.5}
+          strokeDasharray={relationByTarget.get(node.id) === "related" ? "5 5" : undefined}
+        />
+      ))}
+      {positioned.map(({ node, x, y }) => {
+        const right = x >= cx;
+        return (
+          <g key={node.id} className="graph-node" onClick={() => onNodeClick(node)}>
+            <title>{`${node.label}${node.year ? ` (${node.year})` : ""}\n${KIND_LABEL[node.kind]}`}</title>
+            <circle className="node-dot" cx={x} cy={y} r={7} fill="var(--surface)" stroke={KIND_COLOR[node.kind]} strokeWidth={2.5} />
+            <text x={x + (right ? 13 : -13)} y={y + 4} textAnchor={right ? "start" : "end"}>
+              {truncate(node.label, 30)}
+              {node.year ? ` · ${node.year}` : ""}
+            </text>
+          </g>
+        );
+      })}
+      {focus && (
+        <g className="graph-node" onClick={() => onNodeClick(focus)}>
+          <title>{focus.label}</title>
+          <circle cx={cx} cy={cy} r={30} fill="var(--accent-soft)" />
+          <circle cx={cx} cy={cy} r={13} fill="var(--accent)" />
+          <text x={cx} y={cy + 50} textAnchor="middle" style={{ fontWeight: 600, fill: "var(--text)", fontSize: 12 }}>
+            {truncate(focus.label, 56)}
+          </text>
+        </g>
+      )}
+    </svg>
+  );
+}
 
-      <div className="ai-layout">
-        <div className="ai-paper-picker">
-          <h3>Focus Paper</h3>
-          <input
-            className="ai-paper-search"
-            type="text"
-            value={paperQuery}
-            onChange={(event) => setPaperQuery(event.target.value)}
-            placeholder="Search papers by title, author, or year"
-          />
-          <div className="ai-paper-list">
-            {filteredPapers.map((paper) => (
-              <button
-                key={paper.id}
-                className={`ai-paper-item ${selectedPaperId === paper.id ? "active" : ""}`}
-                onClick={() => setSelectedPaperId(paper.id)}
-              >
-                <strong>{paper.title}</strong>
-                <span>{formatPaperSubtitle(paper)}</span>
-              </button>
-            ))}
-            {filteredPapers.length === 0 && (
-              <div className="results-empty">
-                <p>No papers matched that search.</p>
-              </div>
-            )}
+export function ExplorerView({ papers, focusId, graph, loading, onFocus, onRefresh, onOpenPaper, onOpenExternal }: ExplorerViewProps) {
+  const [query, setQuery] = useState("");
+  const focusPaper = papers.find((paper) => paper.id === focusId) ?? null;
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const list = needle
+      ? papers.filter((paper) => `${paper.title} ${paper.authors.join(" ")} ${paper.year ?? ""}`.toLowerCase().includes(needle))
+      : papers;
+    return sortPapersAlphabetically(list);
+  }, [papers, query]);
+
+  const groups = useMemo(() => {
+    const nodes = graph?.nodes ?? [];
+    return (["library", "related", "reference"] as const).map((kind) => ({
+      kind,
+      nodes: nodes.filter((node) => node.kind === kind).sort((a, b) => compareAlphabetical(a.label, b.label))
+    }));
+  }, [graph]);
+
+  const handleNodeClick = (node: CitationGraphNode) => {
+    if (node.paperId && node.paperId !== focusId) onFocus(node.paperId);
+    else if (node.paperId) onOpenPaper(node.paperId);
+    else if (node.url) onOpenExternal(node.url);
+  };
+
+  const hasEdges = Boolean(graph && graph.nodes.length > 1);
+
+  return (
+    <div className="split-layout">
+      <aside className="picker">
+        <div className="picker-head">
+          <h3>Focus paper</h3>
+          <div className="input-with-icon">
+            <IconSearch size={14} />
+            <input className="input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a paper" />
           </div>
         </div>
+        <div className="picker-list">
+          {filtered.map((paper) => (
+            <button key={paper.id} className={`picker-item ${paper.id === focusId ? "active" : ""}`} onClick={() => onFocus(paper.id)}>
+              <div className="picker-text">
+                <strong>{paper.title}</strong>
+                <span>{formatPaperSubtitle(paper)}</span>
+              </div>
+            </button>
+          ))}
+        </div>
+      </aside>
 
-        <div className="ai-content">
-          <div className="paper-context">
-            {selectedPaper ? (
-              <>
-                <h3>{selectedPaper.title}</h3>
-                <p>{formatPaperSubtitle(selectedPaper)}</p>
-              </>
-            ) : (
-              <>
-                <h3>Select a focus paper</h3>
-                <p>Choose a library paper to inspect its strongest local citations and nearest related work.</p>
-              </>
-            )}
-            <div className="workspace-actions">
-              <button className="btn-primary" onClick={() => onRefresh()} disabled={!selectedPaperId}>
-                Refresh Graph
-              </button>
-              {selectedPaper && (
-                <button className="btn-secondary" onClick={() => onOpenPaper(selectedPaper.id)}>
-                  Open Reader
-                </button>
-              )}
-            </div>
+      <section className="content-pane">
+        {!focusPaper ? (
+          <div className="fill-center">
+            <EmptyState icon={<IconGraph size={22} />} title="Explore connections">
+              Pick a paper to see which papers in your library it cites, what is closely related, and the references it points to.
+            </EmptyState>
           </div>
-
-          {!graph || graph.nodes.length === 0 ? (
-            <div className="results-empty">
-              <p>Select a paper to load its local citation graph.</p>
-            </div>
-          ) : (
-            <>
-              {sortedClusters.length > 0 && (
-                <div className="result-card-badges explorer-clusters">
-                  <span className="source-badge">Current themes</span>
-                  {sortedClusters.map((cluster) => (
-                    <span key={cluster} className="topic-badge">{cluster}</span>
+        ) : (
+          <div className="explorer-body">
+            <div className="explorer-focus">
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <h2>{focusPaper.title}</h2>
+                  <p className="muted">{formatPaperSubtitle(focusPaper)}</p>
+                </div>
+                <button className="btn btn-secondary btn-sm" onClick={() => onOpenPaper(focusPaper.id)}>
+                  Open
+                </button>
+                <button className="btn btn-ghost btn-sm" onClick={onRefresh} disabled={loading} title="Recompute">
+                  {loading ? <Spinner size={12} /> : <IconRefresh size={13} />}
+                </button>
+              </div>
+              {graph && graph.clusters.length > 0 && (
+                <div className="chip-row" style={{ marginTop: 12 }}>
+                  {[...graph.clusters].sort(compareAlphabetical).map((cluster) => (
+                    <span key={cluster} className="badge solid">{cluster}</span>
                   ))}
                 </div>
               )}
+            </div>
 
-              <div className="results-grid">
-                {sortedNodes.map((node) => (
-                  <div key={node.id} className="result-card">
-                    <div className="result-card-badges">
-                      <span className="source-badge">{node.kind}</span>
-                      {node.year && <span className="topic-badge">{node.year}</span>}
-                    </div>
-                    <h3>{truncateLabel(node.label)}</h3>
-                    <p className="result-meta">{node.paperId ? "Library paper" : "External reference"}</p>
-                    {node.paperId && (
-                      <button className="btn-secondary" onClick={() => onOpenPaper(node.paperId!)}>
-                        Open Paper
-                      </button>
-                    )}
-                    {!node.paperId && node.url && (
-                      <button className="btn-secondary" onClick={() => onOpenExternal(node.url!)}>
-                        Open Link
-                      </button>
-                    )}
-                  </div>
+            <div className="graph-card">
+              {loading && !graph ? (
+                <div className="fill-center" style={{ padding: 80 }}>
+                  <Spinner size={22} />
+                </div>
+              ) : hasEdges && graph ? (
+                <RadialGraph graph={graph} onNodeClick={handleNodeClick} />
+              ) : (
+                <EmptyState icon={<IconGraph size={22} />} title="No connections found">
+                  No citations or strongly related papers were detected for this paper. Adding a DOI or BibTeX in its details can help.
+                </EmptyState>
+              )}
+              <div className="graph-legend">
+                {(["focus", "library", "related", "reference"] as const).map((kind) => (
+                  <span key={kind} className="legend-item">
+                    <span className="legend-swatch" style={{ background: KIND_COLOR[kind] }} />
+                    {KIND_LABEL[kind]}
+                  </span>
                 ))}
+                <span className="legend-item subtle">Click a library paper to re-center the graph on it.</span>
               </div>
+            </div>
 
-              <div className="view-header explorer-connections-header">
-                <h3>Connections</h3>
-                <p className="view-subtitle">Edges show the strongest citation and related-work links for the selected paper.</p>
-              </div>
-
-              <div className="results-grid">
-                {sortedEdges.map((edge) => {
-                  const sourceLabel = truncateLabel(nodeLabelMap.get(edge.source) ?? edge.source);
-                  const targetLabel = truncateLabel(nodeLabelMap.get(edge.target) ?? edge.target);
-                  return (
-                    <div key={edge.id} className="result-card">
-                      <div className="result-card-badges">
-                        <span className="source-badge">{edge.relation === "related" ? "Related" : "Cites"}</span>
-                      </div>
-                      <h3>{sourceLabel}</h3>
-                      <p className="result-meta">{edge.relation === "related" ? "is closely related to" : "cites"}</p>
-                      <p className="result-abstract">{targetLabel}</p>
+            {groups.map(
+              (group) =>
+                group.nodes.length > 0 && (
+                  <div key={group.kind}>
+                    <div className="section-title">
+                      {KIND_LABEL[group.kind]} <span className="count">{group.nodes.length}</span>
                     </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </div>
-      </div>
+                    <div className="link-list">
+                      {group.nodes.map((node) => (
+                        <div key={node.id} className="link-row">
+                          <span className="legend-swatch" style={{ background: KIND_COLOR[node.kind] }} />
+                          <div className="grow">
+                            <strong title={node.label}>{node.label}</strong>
+                            <span>{node.year ?? "Year unknown"}</span>
+                          </div>
+                          {node.paperId ? (
+                            <>
+                              <button className="btn btn-ghost btn-sm" onClick={() => onFocus(node.paperId!)}>
+                                <IconGraph size={13} /> Focus
+                              </button>
+                              <button className="btn btn-secondary btn-sm" onClick={() => onOpenPaper(node.paperId!)}>
+                                Open
+                              </button>
+                            </>
+                          ) : (
+                            node.url && (
+                              <button className="btn btn-secondary btn-sm" onClick={() => onOpenExternal(node.url!)}>
+                                <IconExternal size={13} /> Open link
+                              </button>
+                            )
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

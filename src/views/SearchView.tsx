@@ -1,101 +1,160 @@
-import { Spinner } from "../Spinner";
-import { IconSearch } from "../components/icons";
-import type { ScholarlyResult } from "../types";
+import type { LibrarySearchResult, SavedSearch } from "../types";
+import { EmptyState, Segmented, Spinner } from "../components/ui";
+import { IconBookmark, IconFile, IconNotebook, IconRefresh, IconSearch, IconTrash } from "../components/icons";
+import { formatRelative } from "../lib/format";
+
+export type LibrarySearchMode = "library" | "semantic";
 
 type SearchViewProps = {
-  searchQuery: string;
-  setSearchQuery: (q: string) => void;
-  searchResults: ScholarlyResult[];
+  mode: LibrarySearchMode;
+  setMode: (mode: LibrarySearchMode) => void;
+  query: string;
+  setQuery: (query: string) => void;
   busy: boolean;
-  onSearch: () => void;
-  onOpenExternal: (url: string) => void;
+  hasSearched: boolean;
+  results: LibrarySearchResult[];
+  savedSearches: SavedSearch[];
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  onRun: () => void;
+  onSave: () => void;
+  onRunSaved: (savedSearchId: string) => void;
+  onDeleteSaved: (savedSearchId: string) => void;
+  onOpenPaper: (paperId: string) => void;
+  onOpenNote: (folder: string, fileName: string) => void;
 };
 
-export function SearchView({
-  searchQuery,
-  setSearchQuery,
-  searchResults,
-  busy,
-  onSearch,
-  onOpenExternal,
-}: SearchViewProps) {
+const MODE_HELP: Record<LibrarySearchMode, string> = {
+  library: "Matches words in titles, abstracts, full PDF text, notes and highlights.",
+  semantic: "Finds papers and notes about similar ideas, even when the words differ."
+};
+
+const MODE_LABEL: Record<SavedSearch["mode"], string> = {
+  library: "Full text",
+  semantic: "Semantic",
+  scholarly: "Scholarly",
+  discovery: "Topic"
+};
+
+export function SearchView(props: SearchViewProps) {
+  const { mode, query, busy, results, savedSearches } = props;
+
   return (
-    <div className="content-view">
-      <div className="view-hero">
-        <h2 className="view-title">Search Scholarly Papers</h2>
-        <p className="view-subtitle">Search across OpenAlex and Crossref databases</p>
-      </div>
+    <div className="view">
+      <div className="view-inner">
+        <h1 className="page-title">Search</h1>
+        <p className="page-subtitle">Search everything you have read and written.</p>
 
-      <div className="search-bar">
-        <div className="search-bar-inner">
-          <IconSearch size={16} className="search-bar-icon" />
-          <input
-            type="text"
-            className="search-bar-input"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by title, author, keywords…"
-            onKeyDown={(e) => e.key === "Enter" && !busy && void onSearch()}
-            aria-label="Search query"
-          />
-        </div>
-        <button
-          className="btn-primary"
-          onClick={() => void onSearch()}
-          disabled={busy || !searchQuery.trim()}
-        >
-          {busy ? <Spinner size="small" /> : "Search"}
-        </button>
-      </div>
-
-      {searchResults.length > 0 && (
-        <p className="results-count">{searchResults.length} result{searchResults.length !== 1 ? "s" : ""} found</p>
-      )}
-
-      <div className="results-grid">
-        {searchResults.map((result) => (
-          <div key={result.id} className="result-card">
-            <div className="result-card-badges">
-              <span className="source-badge">{result.source}</span>
-              {result.citationCount !== undefined && (
-                <span className="citation-badge">{result.citationCount} citations</span>
-              )}
+        <div className="search-columns" style={{ marginTop: 22 }}>
+          <div>
+            <div className="search-hero" style={{ marginTop: 0 }}>
+              <div className="search-field">
+                <IconSearch size={17} />
+                <input
+                  ref={props.inputRef}
+                  value={query}
+                  autoFocus
+                  placeholder={mode === "semantic" ? "Describe an idea…" : "Search your papers and notes…"}
+                  onChange={(event) => props.setQuery(event.target.value)}
+                  onKeyDown={(event) => event.key === "Enter" && props.onRun()}
+                />
+                <button className="btn btn-ghost btn-sm" onClick={props.onSave} disabled={!query.trim()} title="Save this search">
+                  <IconBookmark size={13} /> Save
+                </button>
+                <button className="btn btn-primary" onClick={props.onRun} disabled={busy || !query.trim()}>
+                  {busy ? <Spinner size={13} /> : "Search"}
+                </button>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <Segmented<LibrarySearchMode>
+                  size="sm"
+                  value={mode}
+                  onChange={props.setMode}
+                  options={[
+                    { value: "library", label: "Full text" },
+                    { value: "semantic", label: "Semantic" }
+                  ]}
+                />
+                <span className="subtle" style={{ fontSize: 12 }}>{MODE_HELP[mode]}</span>
+              </div>
             </div>
-            <h3 className="result-card-title">{result.title}</h3>
-            <p className="result-meta">
-              {result.authors.slice(0, 3).join(", ")}
-              {result.authors.length > 3 ? " et al." : ""}
-              {result.year ? ` · ${result.year}` : ""}
-            </p>
-            {result.abstract && (
-              <p className="result-abstract">
-                {result.abstract.length > 280
-                  ? result.abstract.slice(0, 280) + "…"
-                  : result.abstract}
+
+            {results.length > 0 && (
+              <div className="section-title">
+                Results <span className="count">{results.length}</span>
+              </div>
+            )}
+
+            <div className="result-list">
+              {results.map((result) => {
+                const open = () => {
+                  if (result.kind === "paper" && result.paperId) props.onOpenPaper(result.paperId);
+                  if (result.kind === "note" && result.folder && result.fileName) props.onOpenNote(result.folder, result.fileName);
+                };
+                return (
+                  <article key={result.id} className="result-card" onDoubleClick={open}>
+                    <div className="badges">
+                      <span className={`badge ${result.kind === "paper" ? "accent" : "solid"}`}>
+                        {result.kind === "paper" ? <IconFile size={11} /> : <IconNotebook size={11} />}
+                        {result.kind === "paper" ? "Paper" : "Note"}
+                      </span>
+                      {result.matchedFields.slice(0, 4).map((field) => (
+                        <span key={field} className="badge solid">{field}</span>
+                      ))}
+                    </div>
+                    <h3>{result.title}</h3>
+                    <p className="meta">{result.subtitle}</p>
+                    {result.snippet && <p className="snippet">{result.snippet}</p>}
+                    <div className="actions">
+                      <button className="btn btn-secondary btn-sm" onClick={open}>
+                        {result.kind === "paper" ? "Open paper" : "Open note"}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            {!busy && props.hasSearched && results.length === 0 && (
+              <EmptyState icon={<IconSearch size={22} />} title="No matches">
+                {mode === "library"
+                  ? "Try fewer or different words, or switch to semantic search to match ideas instead of exact terms."
+                  : "Try describing the idea differently, or use full-text search for exact terms."}
+              </EmptyState>
+            )}
+          </div>
+
+          <aside className="rail">
+            <div className="section-title" style={{ marginTop: 0 }}>Saved searches</div>
+            {savedSearches.length === 0 && (
+              <p className="subtle" style={{ fontSize: 12.5, padding: "0 8px" }}>
+                Save a search to rerun it later and see how many new matches appeared.
               </p>
             )}
-            {result.url && (
-              <button
-                className="btn-secondary btn-sm result-link-btn"
-                onClick={() => void onOpenExternal(result.url!)}
-              >
-                View Paper ↗
-              </button>
-            )}
-          </div>
-        ))}
-
-        {!busy && searchResults.length === 0 && searchQuery && (
-          <div className="results-empty">
-            <p>Press Enter or click Search to find papers.</p>
-          </div>
-        )}
-
-        {!busy && searchResults.length === 0 && !searchQuery && (
-          <div className="results-empty">
-            <p>Enter a search query above to discover papers.</p>
-          </div>
-        )}
+            {savedSearches.map((saved) => (
+              <div key={saved.id} className="rail-item" role="button" tabIndex={0} onClick={() => props.onRunSaved(saved.id)}>
+                <IconRefresh size={14} />
+                <div className="grow">
+                  <strong>{saved.name}</strong>
+                  <span className="sub">
+                    {MODE_LABEL[saved.mode]} · {saved.lastRunAt ? `ran ${formatRelative(saved.lastRunAt)}` : "never run"}
+                  </span>
+                </div>
+                {saved.alertCount > 0 && <span className="badge accent">{saved.alertCount} new</span>}
+                <button
+                  className="icon-btn sm"
+                  title="Delete saved search"
+                  aria-label={`Delete ${saved.name}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    props.onDeleteSaved(saved.id);
+                  }}
+                >
+                  <IconTrash size={13} />
+                </button>
+              </div>
+            ))}
+          </aside>
+        </div>
       </div>
     </div>
   );

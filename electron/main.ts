@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, Menu, clipboard } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell, Menu, clipboard, nativeTheme } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { watch as watchFs, type FSWatcher } from "node:fs";
@@ -7,6 +7,14 @@ import { gzipSync, gunzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import pdfParse from "pdf-parse";
 import { autoUpdater } from "electron-updater";
+import {
+  discoverLatest,
+  discoverSearch,
+  discoverWorks,
+  type DiscoverLatestRequest,
+  type DiscoverSearchRequest,
+  type DiscoverWorksRequest
+} from "./discover";
 import {
   buildCitationGraph,
   buildDuplicateGroups,
@@ -72,6 +80,7 @@ type PaperRecord = {
   timeSpentSeconds: number;
   lastOpenedAt?: string;
   readingProgress: number;
+  readingList?: boolean;
 };
 
 type SavedHighlight = {
@@ -140,6 +149,9 @@ type StoreShape = {
 };
 
 const isDev = !app.isPackaged;
+// Load the Vite dev server only for `npm run dev`; `npm start` sets RH_RENDERER=dist to use the built files.
+const useDevServer = isDev && process.env.RH_RENDERER !== "dist";
+const DEV_SERVER_URL = "http://localhost:5173";
 let updateStatus = "Update check pending";
 const PROJECT_COLOR_PALETTE = [
   "#0f766e",
@@ -189,6 +201,7 @@ type PaperPatch = {
   series?: string;
   citationBibtex?: string;
   summary?: string;
+  readingList?: boolean;
 };
 
 function sanitizeSegment(value: string, fallback: string): string {
@@ -376,13 +389,16 @@ function getPapersDir(): string {
   return path.join(getDataRoot(), "papers");
 }
 
-function getProjectRoot(): string {
-  const appPath = app.getAppPath();
-  return isDev ? appPath : path.dirname(appPath);
+// All app data (store, PDFs, notes) lives in Electron's userData directory, which is
+// writable in packaged builds. Earlier versions kept it in <project>/data; that folder is
+// only read by importLegacyProjectData() below.
+function getDataRoot(): string {
+  return app.getPath("userData");
 }
 
-function getDataRoot(): string {
-  return path.join(getProjectRoot(), "data");
+function getLegacyDataRoot(): string {
+  const appPath = app.getAppPath();
+  return path.join(isDev ? appPath : path.dirname(appPath), "data");
 }
 
 async function pathExists(targetPath: string): Promise<boolean> {
@@ -425,6 +441,18 @@ async function repairMissingLocalPdfs(state: StoreShape): Promise<void> {
 
 const UNCATEGORIZED_ID = "uncategorized";
 let storeWriteQueue: Promise<void> = Promise.resolve();
+let storeLock: Promise<unknown> = Promise.resolve();
+
+/**
+ * Serializes read-modify-write cycles so two quick updates (e.g. the reading timer and a
+ * metadata edit) cannot both read the same snapshot and drop one another's change.
+ * Only used by short, local mutations; network-bound imports are not wrapped.
+ */
+function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = storeLock.then(fn, fn);
+  storeLock = run.catch(() => undefined);
+  return run;
+}
 
 function extractTopLevelJsonObject(content: string): string | null {
   const start = content.indexOf("{");
@@ -471,72 +499,223 @@ function extractTopLevelJsonObject(content: string): string | null {
   return null;
 }
 
-async function parseStoreContent(content: string, storePath: string): Promise<Partial<StoreShape>> {
+// Damaged store contents already backed up this session, so repeated reads don't pile up copies.
+const backedUpDamagedStores = new Set<string>();
+
+function timestampForFileName(): string {
+  return new Date().toISOString().replace(/[:.]/g, "-");
+}
+
+/**
+ * Parses store JSON. If the file is damaged (for example a shorter write landed on top of
+ * a longer one and left trailing bytes), the original is backed up next to the store and
+ * the first complete top-level object is recovered. Unrecoverable files throw instead of
+ * yielding an empty store, because the next write would then wipe the user's library.
+ */
+async function parseStoreContent(
+  content: string,
+  storePath: string,
+  options: { persistRecovery: boolean } = { persistRecovery: true }
+): Promise<Partial<StoreShape>> {
   try {
     return JSON.parse(content) as Partial<StoreShape>;
-  } catch {
+  } catch (parseError) {
+    const backupPath = storePath.replace(/\.json$/, `.corrupt-${timestampForFileName()}.json`);
     const recovered = extractTopLevelJsonObject(content);
-    if (!recovered) {
-      throw new Error("Store file is not recoverable.");
+    let parsed: Partial<StoreShape> | null = null;
+    try {
+      parsed = recovered ? (JSON.parse(recovered) as Partial<StoreShape>) : null;
+    } catch {
+      parsed = null;
     }
 
-    const parsed = JSON.parse(recovered) as Partial<StoreShape>;
-    // Persist recovered JSON to normalize the on-disk store format.
-    await fs.writeFile(storePath, `${recovered}\n`, "utf-8");
+    const backupKey = `${storePath}:${createHash("sha1").update(content).digest("hex")}`;
+    if (options.persistRecovery && !backedUpDamagedStores.has(backupKey)) {
+      backedUpDamagedStores.add(backupKey);
+      await fs.copyFile(storePath, backupPath).catch(() => undefined);
+    }
+
+    if (!recovered || !parsed) {
+      const reason = parseError instanceof Error ? parseError.message : String(parseError);
+      throw new Error(
+        `Your library file is damaged and could not be recovered (${reason}). ` +
+        `It was left untouched and a copy was saved next to it as researchhub-data.corrupt-*.json.`
+      );
+    }
+
+    console.warn(`[Store] Recovered damaged store; original backed up to ${backupPath}`);
+    if (options.persistRecovery) {
+      await writeStoreFileAtomically(storePath, `${recovered}\n`);
+    }
     return parsed;
   }
 }
 
-// JSON-backed store operations (simple and reliable)
-async function readStore(): Promise<StoreShape> {
-  const dataPath = path.join(app.getPath("userData"), "researchhub-data.json");
+function emptyStore(): StoreShape {
+  return {
+    papers: [],
+    categories: [],
+    highlights: {},
+    projects: [],
+    savedSearches: [],
+    watchFolders: []
+  };
+}
 
-  try {
-    const raw = await fs.readFile(dataPath, "utf-8");
-    const parsed = JSON.parse(raw) as Partial<StoreShape>;
-
-    const store: StoreShape = {
-      papers: parsed.papers ?? [],
-      categories: parsed.categories ?? [],
-      highlights: parsed.highlights ?? {},
-      projects: parsed.projects ?? [],
-      savedSearches: parsed.savedSearches ?? [],
-      watchFolders: parsed.watchFolders ?? []
-    };
-
-    // Ensure Uncategorized category exists
-    if (!store.categories.find((cat) => cat.id === UNCATEGORIZED_ID)) {
-      store.categories.unshift({
-        id: UNCATEGORIZED_ID,
-        name: "Uncategorized",
-        color: "#94a3b8",
-        createdAt: new Date().toISOString()
-      });
-    }
-
-    return store;
-  } catch {
-    // File doesn't exist or is invalid - return default
-    return {
-      papers: [],
-      categories: [{
-        id: UNCATEGORIZED_ID,
-        name: "Uncategorized",
-        color: "#94a3b8",
-        createdAt: new Date().toISOString()
-      }],
-      highlights: {},
-      projects: [],
-      savedSearches: [],
-      watchFolders: []
-    };
+function normalizeStore(parsed: Partial<StoreShape>): StoreShape {
+  const categories = Array.isArray(parsed.categories) ? parsed.categories : [];
+  if (!categories.find((cat) => cat.id === UNCATEGORIZED_ID)) {
+    categories.unshift({
+      id: UNCATEGORIZED_ID,
+      name: "Uncategorized",
+      color: "#94a3b8",
+      createdAt: new Date().toISOString()
+    });
   }
+
+  // Older records may predate some fields; fill defaults so the renderer can rely on them.
+  const papers = Array.isArray(parsed.papers)
+    ? parsed.papers.map((paper) => ({
+        ...paper,
+        authors: Array.isArray(paper.authors) ? paper.authors : [],
+        categoryId: paper.categoryId ?? UNCATEGORIZED_ID,
+        abstract: paper.abstract ?? paper.summary,
+        views: paper.views ?? 0,
+        timeSpentSeconds: paper.timeSpentSeconds ?? 0,
+        readingProgress: paper.readingProgress ?? 0,
+        referenceEstimate: paper.referenceEstimate ?? 0
+      }))
+    : [];
+
+  return {
+    papers,
+    categories,
+    highlights: parsed.highlights ?? {},
+    projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+    savedSearches: Array.isArray(parsed.savedSearches) ? parsed.savedSearches : [],
+    watchFolders: Array.isArray(parsed.watchFolders) ? parsed.watchFolders : []
+  };
+}
+
+async function readStore(): Promise<StoreShape> {
+  const storePath = getStorePath();
+  // Let any queued write finish its rename so a read never sees pre-write state.
+  await storeWriteQueue;
+  let content: string;
+  try {
+    content = await fs.readFile(storePath, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return normalizeStore(emptyStore());
+    }
+    throw error;
+  }
+
+  return normalizeStore(await parseStoreContent(content, storePath));
+}
+
+async function writeStoreFileAtomically(storePath: string, json: string): Promise<void> {
+  const writeOperation = storeWriteQueue.then(async () => {
+    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    const tempPath = `${storePath}.${process.pid}.tmp`;
+    await fs.writeFile(tempPath, json, "utf-8");
+    await fs.rename(tempPath, storePath);
+  });
+
+  storeWriteQueue = writeOperation.catch(() => undefined);
+  await writeOperation;
 }
 
 async function writeStore(payload: StoreShape): Promise<void> {
-  const dataPath = path.join(app.getPath("userData"), "researchhub-data.json");
-  const json = JSON.stringify(payload, null, 2);
-  await fs.writeFile(dataPath, json, "utf-8");
+  await writeStoreFileAtomically(getStorePath(), JSON.stringify(payload, null, 2));
+}
+
+/**
+ * One-time, additive import of the library that older builds kept in <project>/data.
+ * Copies PDFs and notes into userData and merges records by id; nothing in the legacy
+ * folder is modified or deleted, and the current store is backed up first.
+ */
+async function importLegacyProjectData(): Promise<void> {
+  const legacyRoot = getLegacyDataRoot();
+  const dataRoot = getDataRoot();
+  const markerPath = path.join(dataRoot, ".legacy-data-imported");
+  const legacyStorePath = path.join(legacyRoot, "researchhub-data.json");
+
+  if (path.resolve(legacyRoot) === path.resolve(dataRoot)) return;
+  if (await pathExists(markerPath)) return;
+  if (!(await pathExists(legacyStorePath))) return;
+
+  const legacy = normalizeStore(
+    await parseStoreContent(await fs.readFile(legacyStorePath, "utf-8"), legacyStorePath, {
+      persistRecovery: false
+    })
+  );
+  const current = await readStore();
+
+  if (await pathExists(getStorePath())) {
+    await fs.copyFile(
+      getStorePath(),
+      getStorePath().replace(/\.json$/, `.pre-legacy-import-${timestampForFileName()}.json`)
+    );
+  }
+
+  const papersDir = getPapersDir();
+  await fs.mkdir(papersDir, { recursive: true });
+  const knownPaperIds = new Set(current.papers.map((paper) => paper.id));
+  let importedPapers = 0;
+
+  for (const paper of legacy.papers) {
+    if (knownPaperIds.has(paper.id)) continue;
+
+    let localPath = "";
+    const candidates = [paper.localPath, path.join(legacyRoot, "papers", `${paper.id}.pdf`)].filter(Boolean);
+    for (const candidate of candidates) {
+      if (await pathExists(candidate)) {
+        localPath = path.join(papersDir, `${paper.id}.pdf`);
+        if (!(await pathExists(localPath))) {
+          await fs.copyFile(candidate, localPath);
+        }
+        break;
+      }
+    }
+
+    current.papers.push({ ...paper, localPath });
+    knownPaperIds.add(paper.id);
+    importedPapers++;
+  }
+
+  const mergeById = <T extends { id: string }>(target: T[], source: T[]) => {
+    const ids = new Set(target.map((item) => item.id));
+    for (const item of source) {
+      if (!ids.has(item.id)) target.push(item);
+    }
+  };
+  mergeById(current.categories, legacy.categories);
+  mergeById(current.projects, legacy.projects);
+  mergeById(current.savedSearches, legacy.savedSearches);
+  mergeById(current.watchFolders, legacy.watchFolders);
+  for (const [paperId, highlights] of Object.entries(legacy.highlights)) {
+    if (!current.highlights[paperId]) current.highlights[paperId] = highlights;
+  }
+
+  const legacyNotesRoot = path.join(legacyRoot, "notebooks");
+  if (await pathExists(legacyNotesRoot)) {
+    await ensureNotesRoot();
+    for (const entry of await fs.readdir(legacyNotesRoot, { withFileTypes: true })) {
+      const target = path.join(getNotesRoot(), entry.name);
+      if (entry.isDirectory() && !(await pathExists(target))) {
+        await fs.cp(path.join(legacyNotesRoot, entry.name), target, { recursive: true });
+      }
+    }
+  }
+
+  await writeStore(current);
+  await fs.writeFile(
+    markerPath,
+    JSON.stringify({ importedFrom: legacyRoot, importedPapers, at: new Date().toISOString() }, null, 2),
+    "utf-8"
+  );
+  console.log(`[Store] Imported ${importedPapers} papers from legacy data folder ${legacyRoot}`);
 }
 
 const AUTHOR_PARTICLES = new Set([
@@ -1405,9 +1584,12 @@ function fallbackMetadataUnavailable(): Omit<PaperRecord, "id" | "localPath" | "
   };
 }
 
+// Shapes a record for the renderer. rawText (full extracted PDF text) is only needed by
+// search/AI in the main process, so it is left out to keep IPC payloads small.
 function withPdfUrl(paper: PaperRecord) {
+  const { rawText: _rawText, ...rest } = paper;
   return {
-    ...paper,
+    ...rest,
     pdfUrl: paper.localPath ? pathToFileURL(paper.localPath).toString() : ""
   };
 }
@@ -1513,10 +1695,12 @@ async function searchScholarly(query: string): Promise<ScholarlyResult[]> {
   return [...openAlex, ...crossref].slice(0, 25);
 }
 
+// Used by saved "topic" searches to count new results: the newest papers (last 90 days)
+// from arXiv, PubMed and OpenAlex.
 async function discoveryFeed(topic: string): Promise<DiscoveryItem[]> {
   const normalizedTopic = topic.trim() || "machine learning";
-  const recent = await searchOpenAlex(normalizedTopic);
-  return recent.slice(0, 12).map((item) => ({
+  const { papers } = await discoverLatest({ topics: [normalizedTopic], sinceDays: 90 });
+  return papers.slice(0, 40).map((item) => ({
     id: item.id,
     title: item.title,
     authors: item.authors,
@@ -3690,6 +3874,10 @@ async function importPdf(sourcePath: string) {
 }
 
 async function updatePaper(paperId: string, patch: PaperPatch) {
+  return withStoreLock(() => updatePaperUnlocked(paperId, patch));
+}
+
+async function updatePaperUnlocked(paperId: string, patch: PaperPatch) {
   const state = await readStore();
   const index = state.papers.findIndex((paper) => paper.id === paperId);
   if (index === -1) {
@@ -3749,7 +3937,8 @@ async function updatePaper(paperId: string, patch: PaperPatch) {
       ? normalizeMultiline(patch.summary)
       : hasField("abstract")
         ? nextAbstract
-        : current.summary
+        : current.summary,
+    readingList: hasField("readingList") ? Boolean(patch.readingList) : current.readingList
   };
 
   state.papers[index] = next;
@@ -3806,10 +3995,18 @@ async function listHighlights(paperId: string) {
   return state.highlights[paperId] ?? [];
 }
 
+// Inserts a new highlight or replaces the one with the same id (used to edit sticky notes).
 async function addHighlight(paperId: string, highlight: SavedHighlight) {
+  return withStoreLock(() => upsertHighlight(paperId, highlight));
+}
+
+async function upsertHighlight(paperId: string, highlight: SavedHighlight) {
   const state = await readStore();
   const current = state.highlights[paperId] ?? [];
-  const next = [highlight, ...current];
+  const exists = current.some((entry) => entry.id === highlight.id);
+  const next = exists
+    ? current.map((entry) => (entry.id === highlight.id ? highlight : entry))
+    : [highlight, ...current];
 
   state.highlights = {
     ...state.highlights,
@@ -3822,6 +4019,10 @@ async function addHighlight(paperId: string, highlight: SavedHighlight) {
 }
 
 async function deleteHighlight(paperId: string, highlightId: string) {
+  return withStoreLock(() => removeHighlight(paperId, highlightId));
+}
+
+async function removeHighlight(paperId: string, highlightId: string) {
   const state = await readStore();
   const current = state.highlights[paperId] ?? [];
   const next = current.filter((highlight) => highlight.id !== highlightId);
@@ -3949,6 +4150,15 @@ async function updatePaperProgress(paperId: string, progress: {
   readingProgress?: number;
   lastOpenedAt?: string;
 }) {
+  return withStoreLock(() => updatePaperProgressUnlocked(paperId, progress));
+}
+
+async function updatePaperProgressUnlocked(paperId: string, progress: {
+  views?: number;
+  timeSpentSeconds?: number;
+  readingProgress?: number;
+  lastOpenedAt?: string;
+}) {
   const state = await readStore();
   const paperIndex = state.papers.findIndex(paper => paper.id === paperId);
   if (paperIndex === -1) {
@@ -4052,7 +4262,7 @@ function createApplicationMenu() {
       label: "View",
       submenu: [
         {
-          label: "Reader",
+          label: "Library",
           accelerator: "CmdOrCtrl+1",
           click: () => {
             mainWindow?.webContents.send("menu:navigate", "library");
@@ -4080,10 +4290,17 @@ function createApplicationMenu() {
           }
         },
         {
-          label: "AI Assistant",
+          label: "Assistant",
           accelerator: "CmdOrCtrl+5",
           click: () => {
             mainWindow?.webContents.send("menu:navigate", "ai");
+          }
+        },
+        {
+          label: "Discover",
+          accelerator: "CmdOrCtrl+6",
+          click: () => {
+            mainWindow?.webContents.send("menu:navigate", "discover");
           }
         },
         { type: "separator" as const },
@@ -4135,9 +4352,13 @@ function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1520,
     height: 920,
-    minWidth: 1200,
-    minHeight: 700,
+    minWidth: 1100,
+    minHeight: 680,
     title: "ResearchHub",
+    // Native inset traffic lights over the sidebar; the renderer provides drag regions.
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    trafficLightPosition: { x: 18, y: 18 },
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#161514" : "#f7f6f3",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -4146,8 +4367,27 @@ function createMainWindow() {
     }
   });
 
-  if (isDev) {
-    void mainWindow.loadURL("http://localhost:5173");
+  // Never let content (PDF annotation links, markdown links) navigate the app window or
+  // spawn Electron windows; hand http(s)/mailto links to the system browser instead.
+  const openOutside = (url: string) => {
+    if (/^(https?:|mailto:)/i.test(url)) {
+      void shell.openExternal(url);
+    }
+  };
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openOutside(url);
+    return { action: "deny" };
+  });
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    const appUrl = useDevServer ? DEV_SERVER_URL : pathToFileURL(path.join(__dirname, "../dist/index.html")).toString();
+    if (!url.startsWith(appUrl)) {
+      event.preventDefault();
+      openOutside(url);
+    }
+  });
+
+  if (useDevServer) {
+    void mainWindow.loadURL(DEV_SERVER_URL);
   } else {
     void mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
@@ -4186,8 +4426,13 @@ function setupAutoUpdater() {
 app.whenReady().then(async () => {
   console.log("[Main] Starting ResearchHub...");
 
-  // Database disabled for now - using JSON storage
-  // Will add proper SQLite support in future update
+  // Storage is the JSON store in userData (see readStore/writeStore). electron/database.ts
+  // (SQLite + FTS5) exists but is not wired in yet.
+  try {
+    await importLegacyProjectData();
+  } catch (error) {
+    console.error("[Store] Legacy data import failed:", error);
+  }
 
   ipcMain.handle("research:list-papers", () => listPapers());
   ipcMain.handle("research:get-paper-pdf-data", (_event, paperId: string) => getPaperPdfData(paperId));
@@ -4210,6 +4455,9 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle("research:search-scholarly", (_event, query: string) => searchScholarly(query));
   ipcMain.handle("research:discovery-feed", (_event, topic: string) => discoveryFeed(topic));
+  ipcMain.handle("research:discover-search", (_event, request: DiscoverSearchRequest) => discoverSearch(request));
+  ipcMain.handle("research:discover-latest", (_event, request: DiscoverLatestRequest) => discoverLatest(request));
+  ipcMain.handle("research:discover-works", (_event, request: DiscoverWorksRequest) => discoverWorks(request));
   ipcMain.handle("research:search-library", (_event, query: string, mode: LibrarySearchMode) =>
     searchLibrary(query, mode)
   );
@@ -4293,7 +4541,12 @@ app.whenReady().then(async () => {
     getNoteLinkGraph(folder, fileName)
   );
   ipcMain.handle("research:get-update-status", () => updateStatus);
-  ipcMain.handle("research:open-external", (_event, url: string) => shell.openExternal(url));
+  ipcMain.handle("research:open-external", (_event, url: string) => {
+    if (typeof url !== "string" || !/^(https?:|mailto:)/i.test(url.trim())) {
+      throw new Error("Only web and email links can be opened.");
+    }
+    return shell.openExternal(url.trim());
+  });
   ipcMain.handle("research:list-projects", () => listProjects());
   ipcMain.handle("research:create-project", (_event, name: string, description?: string) =>
     createProject(name, description)
