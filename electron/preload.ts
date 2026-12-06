@@ -86,6 +86,8 @@ contextBridge.exposeInMainWorld("researchAPI", {
   listPapers: () => safeInvoke("research:list-papers"),
   getPaperPdfData: (paperId: string) => safeInvoke("research:get-paper-pdf-data", paperId),
   importPdf: (sourcePath: string) => safeInvoke("research:import-pdf", sourcePath),
+  findPdf: (paperId: string) => safeInvoke("research:find-pdf", paperId),
+  attachPdf: (paperId: string) => safeInvoke("research:attach-pdf", paperId),
   updatePaper: (paperId: string, patch: unknown) => safeInvoke("research:update-paper", paperId, patch),
   deletePaper: (paperId: string) => safeInvoke("research:delete-paper", paperId),
   pickPdfs: () => safeInvoke("research:pick-pdfs"),
@@ -100,6 +102,10 @@ contextBridge.exposeInMainWorld("researchAPI", {
     safeInvoke("research:ask-ai", paperId, question, options),
   askAIMulti: (paperIds: string[], question: string, options?: { provider?: string; model?: string; apiKey?: string }) =>
     safeInvoke("research:ask-ai-multi", paperIds, question, options),
+  listAIModels: (provider: string, apiKey: string) => safeInvoke("research:list-ai-models", provider, apiKey),
+  getLibraryLocation: () => safeInvoke("research:get-library-location"),
+  revealLibrary: (which?: "root" | "papers" | "notes") => safeInvoke("research:reveal-library", which ?? "root"),
+  resetLibrary: () => safeInvoke("research:reset-library"),
   searchLibrary: (query: string, mode: "fulltext" | "semantic" = "fulltext") =>
     safeInvoke("research:search-library", query, mode),
   listDuplicateGroups: () => safeInvoke("research:list-duplicate-groups"),
@@ -150,6 +156,7 @@ contextBridge.exposeInMainWorld("researchAPI", {
   discoverSearch: (request: unknown) => safeInvoke("research:discover-search", request),
   discoverLatest: (request: unknown) => safeInvoke("research:discover-latest", request),
   discoverWorks: (request: unknown) => safeInvoke("research:discover-works", request),
+  checkOpenAlexKey: (key: string) => safeInvoke("research:check-openalex-key", key),
   getNoteLinkGraph: (folder: string, fileName: string) =>
     safeInvoke("research:get-note-link-graph", folder, fileName),
   listNoteFolders: () => safeInvoke("research:list-note-folders"),

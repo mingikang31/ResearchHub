@@ -1,56 +1,73 @@
-import type { AIProvider } from "../types";
+import type { AIModelOption, AIProvider } from "../types";
 
 export const AI_PROVIDER_OPTIONS: Array<{
   id: AIProvider;
   label: string;
   defaultModel: string;
   keyPlaceholder: string;
+  keyUrl: string;
 }> = [
-  { id: "openai", label: "OpenAI ChatGPT", defaultModel: "gpt-5.4-mini", keyPlaceholder: "OpenAI API key" },
-  { id: "anthropic", label: "Anthropic Claude", defaultModel: "claude-sonnet-4-20250514", keyPlaceholder: "Anthropic API key" },
-  { id: "gemini", label: "Google Gemini", defaultModel: "gemini-2.5-flash", keyPlaceholder: "Google AI Studio API key" },
-  { id: "xai", label: "xAI Grok", defaultModel: "grok-4", keyPlaceholder: "xAI API key" },
-  { id: "deepseek", label: "DeepSeek", defaultModel: "deepseek-chat", keyPlaceholder: "DeepSeek API key" }
+  {
+    id: "anthropic",
+    label: "Anthropic Claude",
+    defaultModel: "claude-opus-5-5",
+    keyPlaceholder: "Anthropic API key",
+    keyUrl: "https://platform.claude.com/settings/keys"
+  },
+  {
+    id: "openai",
+    label: "OpenAI ChatGPT",
+    defaultModel: "gpt-6.2-sol",
+    keyPlaceholder: "OpenAI API key",
+    keyUrl: "https://platform.openai.com/api-keys"
+  },
+  {
+    id: "gemini",
+    label: "Google Gemini",
+    defaultModel: "gemini-4-neon",
+    keyPlaceholder: "Google AI Studio API key",
+    keyUrl: "https://aistudio.google.com/apikey"
+  }
 ];
 
-export const AI_MODEL_PRESETS: Record<AIProvider, Array<{ id: string; label: string }>> = {
-  openai: [
-    { id: "gpt-5.4", label: "GPT-5.4" },
-    { id: "gpt-5.4-mini", label: "GPT-5.4 mini" },
-    { id: "gpt-5.4-nano", label: "GPT-5.4 nano" },
-    { id: "gpt-4.1", label: "GPT-4.1" },
-    { id: "gpt-4.1-mini", label: "GPT-4.1 mini" },
-    { id: "gpt-4o", label: "GPT-4o" },
-    { id: "gpt-4o-mini", label: "GPT-4o mini" }
-  ],
+/**
+ * Built-in lists, newest and most capable first (checked against each provider's docs
+ * on 2026-12-05). "Refresh models" in Settings replaces these with the live list for
+ * your key, so new releases show up without an app update.
+ */
+export const AI_MODEL_PRESETS: Record<AIProvider, AIModelOption[]> = {
   anthropic: [
-    { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
-    { id: "claude-opus-4-20250514", label: "Claude Opus 4" },
-    { id: "claude-3-7-sonnet-latest", label: "Claude Sonnet 3.7" },
-    { id: "claude-3-5-sonnet-latest", label: "Claude Sonnet 3.5" },
-    { id: "claude-3-5-haiku-latest", label: "Claude Haiku 3.5" }
+    { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+    { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
+    { id: "claude-opus-5", label: "Claude Opus 5" },
+    { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
+    { id: "claude-opus-4-8", label: "Claude Opus 4.8" },
+    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" }
+  ],
+  openai: [
+    { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
+    { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+    { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+    { id: "gpt-6-luna", label: "GPT-6 Luna" },
+    { id: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
+    { id: "gpt-5.5", label: "GPT-5.5" }
   ],
   gemini: [
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-    { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite" },
-    { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash" }
-  ],
-  xai: [
-    { id: "grok-4", label: "Grok 4" },
-    { id: "grok-4-latest", label: "Grok 4 Latest" },
-    { id: "grok-3", label: "Grok 3" },
-    { id: "grok-3-mini", label: "Grok 3 Mini" }
-  ],
-  deepseek: [
-    { id: "deepseek-chat", label: "DeepSeek Chat" },
-    { id: "deepseek-reasoner", label: "DeepSeek Reasoner" }
+    { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+    { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite" }
   ]
 };
 
-const AI_MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>>> = {
-  gemini: { "gemini-2.0-flash": "gemini-2.5-flash" },
-  xai: { "grok-2-latest": "grok-4" }
+/** Models the app used to offer that are retired or long superseded: move them to the default. */
+const RETIRED_MODELS: Record<AIProvider, RegExp> = {
+  anthropic: /^claude-(3|instant|2|sonnet-4-2025|opus-4-2025|opus-4-1)/,
+  openai: /^(gpt-4|gpt-3|gpt-5\.4|gpt-5-|gpt-5$)/,
+  gemini: /^gemini-(1|2)\./
 };
 
 export type AISettingsState = {
@@ -60,57 +77,95 @@ export type AISettingsState = {
 };
 
 const STORAGE_KEY = "rh-ai-settings-v1";
+const MODEL_CACHE_KEY = "rh-ai-model-lists-v1";
 
 export function getProviderLabel(provider: AIProvider): string {
   return AI_PROVIDER_OPTIONS.find((option) => option.id === provider)?.label ?? provider;
 }
 
 export function getDefaultModel(provider: AIProvider): string {
-  return AI_PROVIDER_OPTIONS.find((option) => option.id === provider)?.defaultModel ?? "gpt-5.4-mini";
+  return AI_PROVIDER_OPTIONS.find((option) => option.id === provider)?.defaultModel ?? "claude-opus-5-5";
 }
 
 function normalizeStoredModel(provider: AIProvider, model: string | undefined): string {
   const trimmed = model?.trim() ?? "";
-  if (!trimmed) return getDefaultModel(provider);
-  return AI_MODEL_MIGRATIONS[provider]?.[trimmed] ?? trimmed;
+  if (!trimmed || RETIRED_MODELS[provider].test(trimmed)) return getDefaultModel(provider);
+  return trimmed;
 }
 
 export function getSelectedModel(settings: AISettingsState): string {
   return normalizeStoredModel(settings.provider, settings.models[settings.provider]);
 }
 
+/* ── Live model lists (fetched with the user's key, cached on this Mac) ── */
+
+type ModelCache = Partial<Record<AIProvider, { fetchedAt: string; models: AIModelOption[] }>>;
+
+function readModelCache(): ModelCache {
+  try {
+    return JSON.parse(localStorage.getItem(MODEL_CACHE_KEY) || "{}") as ModelCache;
+  } catch {
+    return {};
+  }
+}
+
+export function getCachedModelList(provider: AIProvider): { fetchedAt: string; models: AIModelOption[] } | null {
+  const entry = readModelCache()[provider];
+  return entry && Array.isArray(entry.models) && entry.models.length ? entry : null;
+}
+
+export function saveModelList(provider: AIProvider, models: AIModelOption[]): void {
+  try {
+    const cache = readModelCache();
+    cache[provider] = { fetchedAt: new Date().toISOString(), models };
+    localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Storage can be unavailable; the list then lasts for the session only.
+  }
+}
+
+/** The models to offer: the live list when we have one, else the built-in list. */
+export function getModelOptions(provider: AIProvider): AIModelOption[] {
+  return getCachedModelList(provider)?.models ?? AI_MODEL_PRESETS[provider];
+}
+
 export function isPresetModel(provider: AIProvider, model: string): boolean {
-  return AI_MODEL_PRESETS[provider].some((entry) => entry.id === model);
+  return getModelOptions(provider).some((entry) => entry.id === model);
 }
 
 export function getModelLabel(provider: AIProvider, model: string): string {
-  return AI_MODEL_PRESETS[provider].find((entry) => entry.id === model)?.label ?? model;
+  return (
+    getModelOptions(provider).find((entry) => entry.id === model)?.label ??
+    AI_MODEL_PRESETS[provider].find((entry) => entry.id === model)?.label ??
+    model
+  );
 }
 
 function emptyKeys(): Record<AIProvider, string> {
-  return { openai: "", anthropic: "", gemini: "", xai: "", deepseek: "" };
+  return { anthropic: "", openai: "", gemini: "" };
 }
 
 function defaultModels(): Record<AIProvider, string> {
   return {
-    openai: getDefaultModel("openai"),
     anthropic: getDefaultModel("anthropic"),
-    gemini: getDefaultModel("gemini"),
-    xai: getDefaultModel("xai"),
-    deepseek: getDefaultModel("deepseek")
+    openai: getDefaultModel("openai"),
+    gemini: getDefaultModel("gemini")
   };
 }
 
 export function loadAISettings(): AISettingsState {
-  const fallback: AISettingsState = { provider: "openai", models: defaultModels(), keys: emptyKeys() };
+  const fallback: AISettingsState = { provider: "anthropic", models: defaultModels(), keys: emptyKeys() };
 
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      return { ...fallback, keys: { ...fallback.keys, openai: localStorage.getItem("rh-ai-key") || "" } };
+      const legacyKey = localStorage.getItem("rh-ai-key") || "";
+      return legacyKey ? { ...fallback, provider: "openai", keys: { ...fallback.keys, openai: legacyKey } } : fallback;
     }
 
-    const parsed = JSON.parse(raw) as Partial<AISettingsState> & { model?: string };
+    const parsed = JSON.parse(raw) as Partial<AISettingsState> & { model?: string; keys?: Record<string, string> };
+    // Providers that were removed (xAI, DeepSeek) fall back to Claude; their keys stay stored
+    // untouched so they come back if those providers return.
     const provider = AI_PROVIDER_OPTIONS.find((option) => option.id === parsed.provider)?.id ?? fallback.provider;
     const stored: Partial<Record<AIProvider, string>> = parsed.models ?? {};
     const models = Object.fromEntries(

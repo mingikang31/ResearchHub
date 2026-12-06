@@ -27,6 +27,7 @@ import {
   readLocal,
   type ThemePreference,
   type ViewName,
+  UNCATEGORIZED_ID,
   writeLocal
 } from "./lib/view";
 import { stripMd, toNoteFileName } from "./lib/format";
@@ -64,6 +65,7 @@ import { ExplorerView } from "./views/ExplorerView";
 import { AssistantView } from "./views/AssistantView";
 import {
   AddItemModal,
+  type BatchImportResult,
   CategoryModal,
   ConfirmModal,
   type ConfirmRequest,
@@ -204,9 +206,23 @@ export default function App() {
 
   useEffect(() => {
     if (!toast || toast.tone === "progress") return;
-    const timer = setTimeout(() => setToast((current) => (current?.id === toast.id ? null : current)), toast.tone === "error" ? 7000 : 3500);
+    const long = toast.tone === "error" || toast.message.length > 90;
+    const timer = setTimeout(() => setToast((current) => (current?.id === toast.id ? null : current)), long ? 7000 : 3500);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  // A message left by an action that reloads the window (e.g. deleting the library).
+  useEffect(() => {
+    const flash = sessionStorage.getItem("rh-flash");
+    if (!flash) return;
+    sessionStorage.removeItem("rh-flash");
+    try {
+      const { message, tone } = JSON.parse(flash) as { message?: string; tone?: ToastTone };
+      if (message) notify(message, tone ?? "info");
+    } catch {
+      // Ignore a malformed message.
+    }
+  }, [notify]);
 
   /* ── Prompt / confirm as promises ──────────────────────────────── */
 
@@ -307,9 +323,11 @@ export default function App() {
     setView("library");
   }, []);
 
-  const openPaper = useCallback((paperId: string, panel?: ReaderPanel | null) => {
+  // Opening a paper shows the PDF with its Details panel beside it, unless a caller asks for
+  // another panel (e.g. "Ask AI" opens the assistant) or none (null).
+  const openPaper = useCallback((paperId: string, panel: ReaderPanel | null = "details") => {
     setReaderPaperId(paperId);
-    if (panel !== undefined) setReaderPanel(panel);
+    setReaderPanel(panel);
     setView("reader");
   }, []);
 
@@ -369,7 +387,10 @@ export default function App() {
 
   const fileIntoScope = useCallback(
     async (paper: PaperRecord) => {
+      // Only file papers that aren't in a category yet: re-adding a paper that is already
+      // filed elsewhere shouldn't move it.
       if (!targetCategoryId || paper.categoryId === targetCategoryId) return paper;
+      if (paper.categoryId && paper.categoryId !== UNCATEGORIZED_ID) return paper;
       try {
         return await api("movePaperToCategory", paper.id, targetCategoryId);
       } catch {
@@ -438,29 +459,29 @@ export default function App() {
     [fileIntoScope, notify, openPaper, refreshPapers, refreshWorkspace, reportError]
   );
 
-  const importIdentifiers = async (values: string[]) => {
-    if (values.length === 1) return Boolean(await importIdentifier(values[0]));
+  const importIdentifiers = async (values: string[]): Promise<BatchImportResult[]> => {
     setBusy(true);
-    notify(`Importing ${values.length} items…`, "progress");
+    notify(`Importing ${values.length} ${values.length === 1 ? "item" : "items"}…`, "progress");
     try {
       const results = await api("batchImportIdentifiers", values);
-      const imported = results.filter((result) => result.success && result.paper);
-      for (const result of imported) await fileIntoScope(result.paper!);
+      const filed: BatchImportResult[] = [];
+      for (const result of results) {
+        filed.push(result.success && result.paper ? { ...result, paper: await fileIntoScope(result.paper) } : result);
+      }
       await refreshPapers();
       void refreshWorkspace();
-      const failed = results.filter((result) => !result.success);
-      if (failed.length) {
-        notify(
-          `Imported ${imported.length} of ${results.length}. Failed: ${failed.map((result) => result.identifier).join(", ")}`,
-          imported.length ? "info" : "error"
-        );
-      } else {
-        notify(`Imported ${imported.length} papers.`, "success");
-      }
-      return imported.length > 0;
+      const imported = filed.filter((result) => result.success);
+      const failed = filed.filter((result) => !result.success);
+      notify(
+        failed.length
+          ? `Imported ${imported.length} of ${filed.length}; ${failed.length} failed.`
+          : `Imported ${imported.length} ${imported.length === 1 ? "paper" : "papers"}.`,
+        failed.length ? (imported.length ? "info" : "error") : "success"
+      );
+      return filed;
     } catch (error) {
       reportError(error, "Batch import failed.");
-      return false;
+      return values.map((identifier) => ({ success: false, identifier, error: errorMessage(error, "Import failed.") }));
     } finally {
       setBusy(false);
     }
@@ -1295,6 +1316,10 @@ export default function App() {
               onNotesChanged={() => void refreshNotes()}
               onCopy={copyText}
               onError={(message) => notify(message, "error")}
+              onPaperUpdated={(updated) => {
+                replacePaper(updated);
+                notify(`Added the PDF for “${updated.title}”.`, "success");
+              }}
               renderNoteLinks={renderNoteLinks}
             />
           ) : (
@@ -1403,8 +1428,10 @@ export default function App() {
         onClose={() => setAddItemOpen(false)}
         busy={busy}
         targetCategory={scopeCategory}
+        papers={papers}
         onPickFiles={() => void pickAndImport()}
-        onImportIdentifier={importIdentifiers}
+        onImportOne={async (value) => Boolean(await importIdentifier(value))}
+        onImportMany={importIdentifiers}
       />
       <ImportReviewModal
         paper={reviewPaper}

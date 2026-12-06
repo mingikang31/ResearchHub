@@ -41,6 +41,7 @@ type ReaderViewProps = {
   onNotesChanged: () => void;
   onCopy: (text: string) => void;
   onError: (message: string) => void;
+  onPaperUpdated: (paper: PaperRecord) => void;
   renderNoteLinks: (markdown: string) => string;
 };
 
@@ -112,6 +113,28 @@ export function ReaderView(props: ReaderViewProps) {
   const { paper, panel, setPanel } = props;
   const { highlights, create, update, remove } = useHighlights(paper.id, props.onError);
   const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [pdfSearch, setPdfSearch] = useState<{ state: "idle" | "finding" | "failed"; message?: string }>({ state: "idle" });
+
+  useEffect(() => setPdfSearch({ state: "idle" }), [paper.id]);
+
+  const findPdf = async () => {
+    setPdfSearch({ state: "finding" });
+    try {
+      props.onPaperUpdated(await api("findPdf", paper.id));
+      setPdfSearch({ state: "idle" });
+    } catch (error) {
+      setPdfSearch({ state: "failed", message: errorMessage(error, "No PDF found.") });
+    }
+  };
+
+  const attachPdf = async () => {
+    try {
+      const updated = await api("attachPdf", paper.id);
+      if (updated) props.onPaperUpdated(updated);
+    } catch (error) {
+      props.onError(errorMessage(error, "Could not attach that PDF."));
+    }
+  };
 
   return (
     <div className="reader">
@@ -130,18 +153,26 @@ export function ReaderView(props: ReaderViewProps) {
             <h1>{paper.title}</h1>
             <p className="muted">{formatAuthors(paper.authors, 8)}{paper.year ? ` · ${paper.year}` : ""}</p>
             {paper.abstract ? <p className="abstract">{paper.abstract}</p> : <p className="subtle" style={{ marginTop: 18 }}>No abstract saved.</p>}
-            <div className="empty-state-action" style={{ justifyContent: "flex-start" }}>
+            <div className="empty-state-action" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
+              <button className="btn btn-primary" onClick={() => void findPdf()} disabled={pdfSearch.state === "finding"}>
+                {pdfSearch.state === "finding" ? <Spinner size={13} /> : <IconFile size={14} />}{" "}
+                {pdfSearch.state === "finding" ? "Looking for a PDF…" : "Find PDF"}
+              </button>
+              <button className="btn btn-secondary" onClick={() => void attachPdf()} disabled={pdfSearch.state === "finding"}>
+                Attach PDF file…
+              </button>
               {paper.link && (
-                <button className="btn btn-primary" onClick={() => props.onOpenExternal(paper.link!)}>
+                <button className="btn btn-ghost" onClick={() => props.onOpenExternal(paper.link!)}>
                   <IconExternal size={14} /> Open source
                 </button>
               )}
               {paper.externalPdfUrl && (
-                <button className="btn btn-secondary" onClick={() => props.onOpenExternal(paper.externalPdfUrl!)}>
+                <button className="btn btn-ghost" onClick={() => props.onOpenExternal(paper.externalPdfUrl!)}>
                   Open PDF online
                 </button>
               )}
             </div>
+            {pdfSearch.state === "failed" && <p className="find-pdf-error">{pdfSearch.message}</p>}
           </article>
         </div>
       )}

@@ -2,6 +2,8 @@
 // All requests are anonymous public APIs. Each source fails independently; callers get
 // partial results plus a list of per-source errors.
 
+import { cleanMarkup } from "./text";
+
 export type DiscoverSource = "arxiv" | "pubmed" | "openalex" | "crossref";
 
 export type DiscoverPaper = {
@@ -137,23 +139,8 @@ function daysAgo(days: number): string {
   return isoDate(new Date(Date.now() - days * 86400000));
 }
 
-function decodeEntities(value: string): string {
-  return value
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, "\"")
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_m, dec: string) => String.fromCodePoint(Number(dec)))
-    .replace(/&amp;/g, "&");
-}
-
 function cleanText(value: string | undefined | null): string {
-  return decodeEntities(value ?? "")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return cleanMarkup(value);
 }
 
 function xmlElement(xml: string, tag: string): string | undefined {
@@ -215,14 +202,97 @@ function sourceLabel(source: DiscoverSource): string {
 
 /* ── arXiv ────────────────────────────────────────────────────────── */
 
-function arxivTerms(text: string): string[] {
-  const phrases = [...text.matchAll(/"([^"]+)"/g)].map((match) => match[1].trim()).filter(Boolean);
-  const words = text
-    .replace(/"[^"]*"/g, " ")
+// Words arXiv's index drops. Requiring one ("all:is") matches nothing, so they are left out
+// of keyword clauses (they still count inside quoted title phrases).
+const STOPWORDS = new Set(
+  (
+    "a an and are as at be been being but by can do does for from has have how i if in into is it its me my no not of on " +
+    "or our over so such than that the their then there these they this those to under up us via was we were what when " +
+    "where which who why will with you your all"
+  ).split(" ")
+);
+
+function words(text: string): string[] {
+  return text
+    .toLowerCase()
     .replace(/[^\p{L}\p{N}\s-]/gu, " ")
-    .split(/\s+/)
-    .filter((word) => word.length > 1);
-  return [...phrases.map((phrase) => `all:"${phrase}"`), ...words.map((word) => `all:${word}`)];
+    .split(/[\s-]+/)
+    .filter(Boolean);
+}
+
+/** Crude singular form so "transformers" also finds "Transformer". */
+function singular(word: string): string {
+  if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.length > 3 && word.endsWith("s") && !/(ss|us|is)$/.test(word)) return word.slice(0, -1);
+  return word;
+}
+
+/**
+ * Build an arXiv API query for a free-text search.
+ * - "title": the typed words as a title phrase, or every meaningful word in the title.
+ *   Precise; finds a known paper by (part of) its name.
+ * - "keywords": every meaningful word anywhere (title, abstract…). Broad; for topics.
+ * Plural/singular forms both match, stopwords are left out (arXiv doesn't index them),
+ * and quoted phrases are always required.
+ */
+export function arxivQuery(text: string, mode: "title" | "keywords" = "keywords"): string {
+  const quoted = [...text.matchAll(/"([^"]+)"/g)].map((match) => words(match[1]).join(" ")).filter(Boolean);
+  const free = words(text.replace(/"[^"]*"/g, " "));
+  const content = free.filter((word) => word.length > 1 && !STOPWORDS.has(word));
+  const field = mode === "title" ? "ti" : "all";
+  const term = (word: string) => {
+    const base = singular(word);
+    return base !== word ? `(${field}:${word} OR ${field}:${base})` : `${field}:${word}`;
+  };
+
+  const alternatives: string[] = [];
+  if (mode === "title" && free.length > 1) {
+    const phrase = free.join(" ");
+    alternatives.push(`ti:"${phrase}"`);
+    const singularPhrase = free.map(singular).join(" ");
+    if (singularPhrase !== phrase) alternatives.push(`ti:"${singularPhrase}"`);
+  }
+  if (content.length) {
+    const terms = content.map(term);
+    alternatives.push(terms.length > 1 ? `(${terms.join(" AND ")})` : terms[0]);
+  } else if (free.length === 1) {
+    alternatives.push(`${field}:${free[0]}`);
+  }
+
+  const required = quoted.map((phrase) => `all:"${phrase}"`);
+  const optional = alternatives.length > 1 ? `(${alternatives.join(" OR ")})` : alternatives[0];
+  return [...required, ...(optional ? [optional] : [])].join(" AND ");
+}
+
+/**
+ * Re-rank results so the paper whose title matches what was typed comes first, the way a
+ * person would expect ("Set Transformers" → "Set Transformer: A Framework…").
+ */
+function rankByTitleMatch(papers: DiscoverPaper[], query: string): DiscoverPaper[] {
+  const queryWords = words(query.replace(/"/g, " ")).map(singular);
+  const meaningful = queryWords.filter((word) => !STOPWORDS.has(word));
+  const target = meaningful.length ? meaningful : queryWords;
+  if (!target.length) return papers;
+  const queryPhrase = ` ${queryWords.join(" ")} `;
+
+  const score = (paper: DiscoverPaper): number => {
+    const titleWords = words(paper.title).map(singular);
+    const titleSet = new Set(titleWords);
+    const titlePhrase = ` ${titleWords.join(" ")} `;
+    const abstractSet = new Set(words(paper.abstract ?? "").map(singular));
+    const inTitle = target.filter((word) => titleSet.has(word)).length / target.length;
+    const inAbstract = target.filter((word) => abstractSet.has(word)).length / target.length;
+    let value = inTitle * 2 + inAbstract * 0.3;
+    if (queryWords.length > 1 && titlePhrase.includes(queryPhrase)) value += 1.5;
+    if (titlePhrase.startsWith(queryPhrase)) value += 0.5;
+    if (titleWords.join(" ") === queryWords.join(" ")) value += 1;
+    return value;
+  };
+
+  return papers
+    .map((paper, index) => ({ paper, index, value: score(paper) }))
+    .sort((a, b) => b.value - a.value || a.index - b.index)
+    .map((entry) => entry.paper);
 }
 
 /** A topic like "Attention/Transformers" means work involving both: (attention AND transformers). */
@@ -269,12 +339,136 @@ function parseArxivFeed(xml: string): DiscoverPaper[] {
     .filter((paper) => paper.title && paper.arxivId);
 }
 
+// arXiv asks API clients to wait three seconds between requests.
+let arxivNextSlot = 0;
+
+async function arxivTurn(): Promise<void> {
+  const now = Date.now();
+  const wait = Math.max(0, arxivNextSlot - now);
+  arxivNextSlot = Math.max(now, arxivNextSlot) + 3100;
+  if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+}
+
 async function searchArxiv(searchQuery: string, sort: "relevance" | "recent", max: number): Promise<DiscoverPaper[]> {
   if (!searchQuery) return [];
+  await arxivTurn();
   const url =
     `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(searchQuery)}` +
     `&sortBy=${sort === "recent" ? "submittedDate" : "relevance"}&sortOrder=descending&max_results=${max}`;
-  return parseArxivFeed(await getText(url, "arXiv"));
+  // No automatic retry on 429: when arXiv is busy we switch to the OpenAlex copy instead.
+  const response = await request(url, "application/atom+xml, application/xml, */*", "arXiv", 10000, 3);
+  return parseArxivFeed(await response.text());
+}
+
+// arXiv's record in OpenAlex. Used when arXiv's own API is rate-limiting or down.
+const OPENALEX_ARXIV_SOURCE = "S4306400194";
+
+function arxivIdFromUrl(url?: string | null): string | undefined {
+  const match = url?.match(/arxiv\.org\/(?:abs|pdf)\/([^?#]+?)(?:v\d+)?(?:\.pdf)?$/i);
+  return match?.[1];
+}
+
+async function searchArxivViaOpenAlex(params: {
+  search?: string;
+  filters?: string[];
+  sort: "relevance" | "recent";
+  sinceDays?: number;
+  max: number;
+  key?: string;
+}): Promise<DiscoverPaper[]> {
+  const filters = [`locations.source.id:${OPENALEX_ARXIV_SOURCE}`, `to_publication_date:${today()}`, ...(params.filters ?? [])];
+  if (params.sinceDays) filters.push(`from_publication_date:${daysAgo(params.sinceDays)}`);
+  const url = openAlexUrl(
+    "works",
+    {
+      search: params.search,
+      filter: filters.join(","),
+      sort: params.sort === "recent" || !params.search ? "publication_date:desc" : undefined,
+      "per-page": params.max,
+      select: `${WORK_FIELDS},locations`
+    },
+    params.key
+  );
+  const payload = await getOpenAlex<{ results?: OpenAlexWork[] }>(url);
+  const papers = (payload.results ?? [])
+    .map((work) => {
+      const arxivId = (work.locations ?? []).map((location) => arxivIdFromUrl(location.landing_page_url ?? location.pdf_url)).find(Boolean);
+      if (!arxivId) return null;
+      const base = mapOpenAlexWork(work);
+      return {
+        ...base,
+        id: `arxiv:${arxivId}`,
+        source: "arXiv" as const,
+        venue: "arXiv",
+        url: `https://arxiv.org/abs/${arxivId}`,
+        pdfUrl: `https://arxiv.org/pdf/${arxivId}`,
+        arxivId,
+        importId: arxivId
+      } satisfies DiscoverPaper;
+    })
+    .filter((paper): paper is NonNullable<typeof paper> => Boolean(paper && paper.title));
+
+  // OpenAlex sometimes holds two records for one arXiv paper (e.g. the preprint "Set Transformer"
+  // and the published "Set Transformer: A Framework for…"). Keep one, with the fuller title.
+  const byId = new Map<string, DiscoverPaper>();
+  for (const paper of papers) {
+    const seen = byId.get(paper.arxivId!);
+    if (!seen) {
+      byId.set(paper.arxivId!, paper);
+      continue;
+    }
+    const fuller = paper.title.length > seen.title.length ? paper : seen;
+    byId.set(paper.arxivId!, {
+      ...seen,
+      title: fuller.title,
+      abstract: seen.abstract ?? paper.abstract,
+      authors: seen.authors.length ? seen.authors : paper.authors,
+      citationCount: Math.max(seen.citationCount ?? 0, paper.citationCount ?? 0) || undefined,
+      doi: seen.doi ?? paper.doi
+    });
+  }
+  return [...byId.values()];
+}
+
+/**
+ * Search arXiv, falling back to arXiv's index in OpenAlex when the arXiv API is busy
+ * (it rate-limits aggressively) or finds nothing.
+ */
+// After arXiv's API fails, skip it for a while so every search isn't stuck waiting on it.
+let arxivUnavailableUntil = 0;
+let arxivLastProblem = "";
+
+async function searchArxivWithFallback(
+  primary: () => Promise<DiscoverPaper[]>,
+  fallback: () => Promise<DiscoverPaper[]>,
+  errors: DiscoverError[]
+): Promise<DiscoverPaper[]> {
+  const note = (reason: string) =>
+    errors.push({
+      source: "arXiv",
+      message: `arXiv's search service ${reason}, so these arXiv results come from OpenAlex's copy of arXiv.`
+    });
+
+  if (Date.now() < arxivUnavailableUntil) {
+    const papers = await fallback();
+    note(arxivLastProblem || "is busy");
+    return papers;
+  }
+  try {
+    const papers = await primary();
+    if (papers.length) return papers;
+    return await fallback();
+  } catch (error) {
+    arxivLastProblem = (error instanceof Error ? error.message : String(error)).replace(/^arXiv /, "");
+    arxivUnavailableUntil = Date.now() + 2 * 60 * 1000;
+    try {
+      const papers = await fallback();
+      note(arxivLastProblem);
+      return papers;
+    } catch {
+      throw error;
+    }
+  }
 }
 
 /* ── PubMed (NCBI E-utilities) ────────────────────────────────────── */
@@ -378,16 +572,103 @@ type OpenAlexWork = {
   authorships?: Array<{ author?: { display_name?: string }; raw_author_name?: string }>;
   primary_location?: { landing_page_url?: string; pdf_url?: string; source?: { display_name?: string } | null } | null;
   best_oa_location?: { pdf_url?: string } | null;
+  locations?: Array<{ landing_page_url?: string | null; pdf_url?: string | null }>;
 };
 
 const WORK_FIELDS =
   "id,title,display_name,publication_date,doi,cited_by_count,abstract_inverted_index,ids,authorships,primary_location,best_oa_location";
 
+/**
+ * Accept a key however it was pasted: bare, quoted, as "api_key=…", or inside a full URL.
+ * OpenAlex keys are plain alphanumeric tokens.
+ */
+export function cleanOpenAlexKey(raw?: string): string {
+  let key = (raw ?? "").trim().replace(/^["'`]+|["'`]+$/g, "");
+  const fromParam = key.match(/api[_-]?key[=:]\s*([A-Za-z0-9_-]+)/i);
+  if (fromParam) key = fromParam[1];
+  key = key.replace(/^bearer\s+/i, "");
+  return /^[A-Za-z0-9_-]{8,}$/.test(key) ? key : key.replace(/\s+/g, "");
+}
+
+// Keys OpenAlex answered 401/403 for during this session. Searches then go out without
+// the key (anonymous access still works) instead of failing outright.
+const rejectedOpenAlexKeys = new Set<string>();
+
+export const OPENALEX_KEY_REJECTED =
+  "OpenAlex rejected your API key (“API key not found”), so this search ran without it. " +
+  "If you just created the key, open the activation email from OpenAlex first; otherwise copy it again from openalex.org/settings/api " +
+  "into Settings → General, or clear the field.";
+
 function openAlexUrl(path: string, params: Record<string, string | number | undefined>, key?: string): string {
   const search = new URLSearchParams();
   for (const [name, value] of Object.entries(params)) if (value !== undefined && value !== "") search.set(name, String(value));
-  if (key?.trim()) search.set("api_key", key.trim());
+  const cleanKey = cleanOpenAlexKey(key);
+  if (cleanKey && !rejectedOpenAlexKeys.has(cleanKey)) search.set("api_key", cleanKey);
   return `https://api.openalex.org/${path}?${search.toString()}`;
+}
+
+/** GET an OpenAlex URL; if the key is refused, remember that and retry anonymously. */
+async function getOpenAlex<T>(url: string): Promise<T> {
+  try {
+    return await getJson<T>(url, "OpenAlex");
+  } catch (error) {
+    const parsed = new URL(url);
+    const key = parsed.searchParams.get("api_key");
+    if (!key || !/HTTP 40[13]\b/.test(error instanceof Error ? error.message : "")) throw error;
+    rejectedOpenAlexKeys.add(key);
+    parsed.searchParams.delete("api_key");
+    return getJson<T>(parsed.toString(), "OpenAlex");
+  }
+}
+
+function keyNotice(key: string | undefined, errors: DiscoverError[]): void {
+  const cleanKey = cleanOpenAlexKey(key);
+  if (cleanKey && rejectedOpenAlexKeys.has(cleanKey) && !errors.some((error) => error.message === OPENALEX_KEY_REJECTED)) {
+    errors.push({ source: "OpenAlex", message: OPENALEX_KEY_REJECTED });
+  }
+}
+
+/** Ask OpenAlex whether a key is valid (used by the "Test key" button in Settings). */
+export async function checkOpenAlexKey(raw: string): Promise<{ ok: boolean; message: string }> {
+  const key = cleanOpenAlexKey(raw);
+  if (!key) return { ok: false, message: "Enter a key first." };
+  try {
+    const response = await request(
+      `https://api.openalex.org/rate-limit?api_key=${encodeURIComponent(key)}`,
+      "application/json",
+      "OpenAlex",
+      15000
+    );
+    const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    rejectedOpenAlexKeys.delete(key);
+    const remaining = findNumber(payload, /remaining/i);
+    return {
+      ok: true,
+      message: remaining !== undefined ? `Key works · ${remaining.toLocaleString()} requests left today` : "Key works"
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/HTTP 40[13]\b/.test(message)) {
+      rejectedOpenAlexKeys.add(key);
+      return {
+        ok: false,
+        message: "OpenAlex doesn't recognize this key. If you just created it, click the link in OpenAlex's activation email, then test again."
+      };
+    }
+    return { ok: false, message };
+  }
+}
+
+function findNumber(value: unknown, name: RegExp, depth = 0): number | undefined {
+  if (!value || typeof value !== "object" || depth > 3) return undefined;
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (name.test(key) && typeof entry === "number") return entry;
+  }
+  for (const entry of Object.values(value as Record<string, unknown>)) {
+    const found = findNumber(entry, name, depth + 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 function mapOpenAlexWork(work: OpenAlexWork): DiscoverPaper {
@@ -435,7 +716,7 @@ async function openAlexWorks(params: {
     },
     params.key
   );
-  const payload = await getJson<{ results?: OpenAlexWork[] }>(url, "OpenAlex");
+  const payload = await getOpenAlex<{ results?: OpenAlexWork[] }>(url);
   return (payload.results ?? []).map(mapOpenAlexWork).filter((paper) => paper.title);
 }
 
@@ -504,7 +785,7 @@ async function searchOpenAlexAuthors(query: string, key?: string): Promise<Disco
     { search: query, "per-page": 10, select: "id,display_name,orcid,works_count,cited_by_count,last_known_institutions,topics" },
     key
   );
-  const payload = await getJson<{ results?: Author[] }>(url, "OpenAlex");
+  const payload = await getOpenAlex<{ results?: Author[] }>(url);
   return (payload.results ?? []).map((author) => ({
     id: `openalex:${author.id.replace(/^.*\//, "")}`,
     source: "OpenAlex",
@@ -556,7 +837,7 @@ async function searchJournals(query: string, key?: string): Promise<DiscoverJour
     { search: query, "per-page": 12, select: "id,display_name,host_organization_name,issn_l,type,works_count,cited_by_count,homepage_url" },
     key
   );
-  const payload = await getJson<{ results?: Source[] }>(url, "OpenAlex");
+  const payload = await getOpenAlex<{ results?: Source[] }>(url);
   return (payload.results ?? []).map((source) => ({
     id: source.id.replace(/^.*\//, ""),
     name: source.display_name,
@@ -593,11 +874,14 @@ export async function discoverSearch(request: DiscoverSearchRequest): Promise<Di
     ]);
     // ORCID profiles already represented by an OpenAlex author are dropped.
     const known = new Set(openAlex.map((author) => author.orcid).filter(Boolean));
+    keyNotice(request.openAlexKey, errors);
     return { ...empty, authors: [...openAlex, ...orcid.filter((author) => !known.has(author.orcid))] };
   }
 
   if (request.scope === "journals") {
-    return { ...empty, journals: await settle("OpenAlex", () => searchJournals(query, request.openAlexKey), errors, []) };
+    const journals = await settle("OpenAlex", () => searchJournals(query, request.openAlexKey), errors, []);
+    keyNotice(request.openAlexKey, errors);
+    return { ...empty, journals };
   }
 
   const sort = request.sort ?? "relevance";
@@ -608,7 +892,27 @@ export async function discoverSearch(request: DiscoverSearchRequest): Promise<Di
       (): Promise<DiscoverPaper[]> => {
         switch (source) {
           case "arxiv":
-            return searchArxiv(arxivTerms(query).join(" AND "), sort, 15);
+            return searchArxivWithFallback(
+              async () => {
+                if (sort === "recent") return searchArxiv(arxivQuery(query, "keywords"), "recent", 15);
+                // Title matches first (arXiv's own relevance order buries exact titles under
+                // broad matches); widen to abstracts only when titles alone find little.
+                let found = await searchArxiv(arxivQuery(query, "title"), "relevance", 30);
+                if (found.length < 10) found = dedupe([...found, ...(await searchArxiv(arxivQuery(query, "keywords"), "relevance", 30))]);
+                return rankByTitleMatch(found, query).slice(0, 15);
+              },
+              async () => {
+                const found = await searchArxivViaOpenAlex({
+                  search: query,
+                  sort,
+                  sinceDays: request.sinceDays,
+                  max: 15,
+                  key: request.openAlexKey
+                });
+                return sort === "recent" ? found : rankByTitleMatch(found, query);
+              },
+              errors
+            );
           case "pubmed":
             return searchPubmed(query, sort, 15, request.sinceDays);
           case "crossref":
@@ -626,6 +930,7 @@ export async function discoverSearch(request: DiscoverSearchRequest): Promise<Di
   const filtered = lists.map((list) => (since ? list.filter((paper) => !paper.date || paper.date >= since) : list));
   const capped = filtered.map((list) => list.map((paper) => (paper.date && paper.date > today() ? { ...paper, date: today() } : paper)));
   const merged = dedupe(sort === "recent" ? capped.flat().sort(byDateDesc) : interleave(capped));
+  keyNotice(request.openAlexKey, errors);
   return { ...empty, papers: merged };
 }
 
@@ -670,7 +975,28 @@ export async function discoverLatest(request: DiscoverLatestRequest): Promise<Di
       (): Promise<DiscoverPaper[]> => {
         switch (source) {
           case "arxiv":
-            return searchArxiv(topics.map(topicClause).filter(Boolean).join(" OR "), "recent", 40);
+            return searchArxivWithFallback(
+              () => searchArxiv(topics.map(topicClause).filter(Boolean).join(" OR "), "recent", 40),
+              () =>
+                Promise.all(
+                  topics.map((topic) => {
+                    const parts = topic
+                      .split(/[/,&;|]+/)
+                      .map((part) => part.replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim())
+                      .filter(Boolean);
+                    return parts.length
+                      ? searchArxivViaOpenAlex({
+                          filters: parts.map((part) => `title_and_abstract.search:${part}`),
+                          sort: "recent",
+                          sinceDays,
+                          max: 10,
+                          key: request.openAlexKey
+                        })
+                      : Promise.resolve([] as DiscoverPaper[]);
+                  })
+                ).then((lists) => lists.flat()),
+              errors
+            );
           case "pubmed":
             return searchPubmed(topics.map((topic) => `(${topic.split(/[/,&;|]+/).join(" AND ")})`).join(" OR "), "recent", 20, sinceDays);
           case "crossref":
@@ -709,6 +1035,7 @@ export async function discoverLatest(request: DiscoverLatestRequest): Promise<Di
     .filter((group) => group.length)
     .sort((a, b) => byDateDesc(a[0], b[0]));
   const papers = interleave(groups).slice(0, 80);
+  keyNotice(request.openAlexKey, errors);
   return { papers, errors };
 }
 
@@ -727,5 +1054,6 @@ export async function discoverWorks(request: DiscoverWorksRequest): Promise<Disc
     errors,
     []
   );
+  keyNotice(request.openAlexKey, errors);
   return { papers, errors };
 }

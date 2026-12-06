@@ -2,6 +2,8 @@
 
 ResearchHub is a macOS app for collecting, reading, annotating and understanding research papers. It keeps your library on your own Mac: PDFs, metadata, highlights and notes never leave your computer unless you use an online feature (AI or Discover). AI features use your own API key from the provider you choose.
 
+> **Where are my papers?** In `~/Library/Application Support/researchhub/` on your Mac, not inside the app in Applications. Open it from **Settings → General → Library location → Show in Finder**. See [Your data and privacy](#your-data-and-privacy).
+
 It is built with Electron, React and TypeScript. The design takes cues from [Research by UNMS](https://un.ms/research): a warm, paper-like library with color-coded categories, a full-width reader with margin notes and an AI side panel, and a topic-based Discover page.
 
 ---
@@ -71,7 +73,7 @@ Current builds are signed for personal use but **not notarized by Apple**, so ma
 Alternatively, after step 1, run this once in Terminal: `xattr -dr com.apple.quarantine /Applications/ResearchHub.app`
 
 What testers should know:
-- Everyone starts with an empty library of their own. Nothing is shared between people.
+- Everyone starts with an empty library of their own, stored on their own Mac in `~/Library/Application Support/researchhub/`. Nothing is shared between people.
 - AI features need the tester's own API key (Settings → AI models).
 - Discover works without any setup.
 - Updates arrive as a new DMG; see [Update the app](#update-the-app). Replacing the app keeps all data.
@@ -83,16 +85,16 @@ What testers should know:
 | Area | What it does |
 | --- | --- |
 | **Library** | Collections for All papers, Recent, Reading list and your color-coded categories. Card or list layout, filter and sort, reading-progress rings, frequent-author chips, drag a card onto a category to file it. |
-| **Adding papers** | PDFs (picker or drag-and-drop), arXiv / DOI / PubMed / PMC / bioRxiv / medRxiv identifiers or links, batch import (one per line), and watch folders that import new PDFs automatically. Open With → ResearchHub in Finder also imports a PDF. |
-| **Reader** | Full-width PDF reader that remembers your page, tracks reading progress and time, and zooms smoothly. |
+| **Adding papers** | PDFs (picker or drag-and-drop), arXiv / DOI / PubMed / PMC / bioRxiv / medRxiv identifiers or links, **Paste a list** to import many links at once, and watch folders that import new PDFs automatically. For DOIs and PubMed IDs the app finds a free PDF (PubMed Central, OpenAlex, arXiv, the publisher). Open With → ResearchHub in Finder also imports a PDF. |
+| **Reader** | Full-width PDF reader that opens with the paper's Details beside it, remembers your page, tracks reading progress and time, and zooms smoothly. Papers saved without a PDF have **Find PDF** and **Attach PDF file…**. |
 | **Highlights and sticky notes** | Five highlight colors. Pin sticky notes in the left and right margins, linked to their passage and arranged automatically. Click any highlight to open its note. |
 | **Side panel** | Details (editable metadata), Highlights (list of all highlights), Notes (a Markdown note per paper) and Ask AI (chat about the paper). |
 | **Notebooks** | Markdown notebooks with Write / Split / Preview, `[[wiki links]]` to notes and papers, paper embeds, math, and backlinks. |
 | **Search** | Full-text search across titles, abstracts, PDF text, notes and highlights; semantic search for related ideas; saved searches. |
 | **Discover** | A "Latest for you" feed of new papers on your topics; search papers (arXiv, PubMed, OpenAlex, Crossref), researchers (OpenAlex, ORCID) and journals; follow topics; add results to your library in one click. |
 | **Citation explorer** | A radial graph of the papers a focus paper cites, closely related papers in your library, and external references. |
-| **Assistant** | Ask questions across one or more papers: compare them, find where they agree and disagree, or draft a literature review. Works with OpenAI, Anthropic, Google Gemini, xAI or DeepSeek. |
-| **Settings and more** | Light, dark or system appearance; citations (BibTeX/RIS); duplicate detection and merge; encrypted backup and restore. |
+| **Assistant** | Ask questions across one or more papers: compare them, find where they agree and disagree, or draft a literature review. Works with Anthropic Claude, OpenAI and Google Gemini; the model list comes live from the provider for your key. |
+| **Settings and more** | Light, dark or system appearance; citations (BibTeX/RIS); duplicate detection and merge; encrypted backup and restore; **Delete all papers and data** to start over (recoverable from the Trash). |
 
 ---
 
@@ -100,8 +102,17 @@ What testers should know:
 
 ### 1. Add papers
 - Click **Add item** (top right), or press `⌘O` for the file picker.
-  - **Choose PDF files…** imports PDFs from your Mac.
-  - **Import from the web**: paste an arXiv ID or link, a DOI, a PubMed ID (`PMID:36303635`) or a direct PDF link. Paste several, one per line (`⇧↵`), to import them all at once.
+  - **One item → Choose PDF files…** imports PDFs from your Mac.
+  - **One item → import from the web**: paste an arXiv ID or link, a DOI, a PubMed ID (`PMID:36303635`) or a direct PDF link and press `↵`.
+  - **Paste a list** imports many at once. Paste links or IDs, one per line, for example:
+    ```
+    https://arxiv.org/abs/1706.03762
+    https://arxiv.org/abs/1810.00825
+    https://doi.org/10.1002/hbm.70313
+    PMID:40782044
+    ```
+    A preview shows what each line was recognized as. Bullets and numbering are ignored, repeated lines are skipped, and papers already in your library are flagged (tick the box to include them anyway, which adds a PDF if one is missing). Click **Import N**; each row then shows its progress and result, and **Retry failed** re-runs any that failed. Pasting several lines into the single box switches to this view automatically.
+- For a DOI or PubMed ID, ResearchHub looks for a free PDF in this order: PubMed Central's open-access archive, the open-access copies OpenAlex knows about, arXiv, and the publisher's own link. Some publishers (Wiley, bioRxiv, Elsevier…) block downloads by apps, so their own links often fail; the other sources usually have the same paper. If none works, the paper is saved with its details and you can add the PDF later (see [Read](#3-read)).
 - Or drag PDFs from Finder anywhere into the window.
 - After a PDF import, a review window shows the details read from the PDF. Fix anything that's wrong and click **Save**, or **Skip**.
 - If you're viewing a category when you add a paper, the paper is filed in that category.
@@ -116,7 +127,8 @@ What testers should know:
 - Each card's **⋯** menu has: Edit details, Reading list, Ask AI, Explore citations, Copy BibTeX / RIS, Save citation file, and Delete (which asks for confirmation).
 
 ### 3. Read
-- Click a paper to open it. The title bar shows where you are (`My Library › ● Category › Paper`) and has buttons for: bookmark, cite, open the source page, and the **Details / Highlights / Notes / Ask AI** panel.
+- Click a paper to open it. The PDF opens with the paper's **Details** panel beside it (close it with ✕ or the ⓘ button). The title bar shows where you are (`My Library › ● Category › Paper`) and has buttons for: bookmark, cite, open the source page, and the **Details / Highlights / Notes / Ask AI** panel.
+- A paper saved without a PDF shows its abstract with **Find PDF** (searches the open-access sources again and attaches what it finds) and **Attach PDF file…** (pick a PDF you downloaded in your browser).
 - The floating bar at the bottom shows the page (type a number to jump), zoom `−` / `+` (or pinch, or press `+` `−` `0`), and a toggle for margin notes.
 - Reopening a paper offers **Continue at page N**. Reading progress and time spent update as you read.
 
@@ -141,6 +153,7 @@ What testers should know:
 - **Discover** looks at the wider literature:
   - **Latest for you** shows the newest papers on your followed topics and categories. Choose the time window (week, month, 3 months, year).
   - The search box has three modes: **Papers** (choose sources: arXiv, PubMed, OpenAlex, Crossref; sort by relevance or newest), **Authors** (OpenAlex and ORCID profiles, with each researcher's **Latest papers**) and **Journals** (with each journal's latest papers).
+  - **arXiv** searches titles first, so typing a paper's name (`Attention is all you need`, `Set Transformers`) puts that paper at the top; it widens to abstracts when titles find little. arXiv's API often rate-limits; when it does, results come from OpenAlex's copy of arXiv and a note under the results says so.
   - Click a **topic chip** to see its latest papers, and **Follow** it to add it to your feed.
   - **Add to library** imports a result. Papers you already have are marked **In library**.
   - **Google Scholar** opens the same search in your browser. Google Scholar has no public API, so it can't be searched inside the app.
@@ -149,13 +162,15 @@ What testers should know:
 - **Citation explorer** draws a focus paper in the center with the papers it cites (in your library), closely related papers, and external references around it. Click a library paper to re-center the graph on it.
 
 ### 8. Ask AI
-- One-time setup: **Settings → AI models**. Choose a provider and model and paste your API key.
+- One-time setup: **Settings → AI models**. Choose a provider (**Anthropic Claude**, **OpenAI** or **Google Gemini**), paste your API key (**Get a key** opens the provider's key page), and pick a model.
+- The model menu starts with a built-in list of current models (Claude Opus 5.5 / Sonnet 5.5 / Haiku 5.5, GPT-6.2 Astra / Sol, Gemini 4 Carbon / Neon…). Once a key is entered, ResearchHub asks the provider which models your key can use and shows that list instead; it refreshes daily, or click **Refresh models**. **Custom model ID…** accepts any other ID.
+- With Claude Opus 5.5, Opus 5, Sonnet 5.5 and Fable 5.x, ResearchHub turns on Anthropic's server-side fallback: if Claude's safety filter declines a question, Anthropic answers it with a fallback model and a note says so.
 - **Ask AI** in the reader answers questions about the open paper.
 - **Assistant** (sidebar) uses one or more papers you tick on the left. Use the suggested prompts (Summarize, Compare, Agree vs disagree, Lit review…) or ask your own. Press `↵` to send, `⇧↵` for a new line.
 
 ### 9. Settings
-- **General:** appearance (System / Light / Dark), an optional OpenAlex API key (raises Discover's rate limit), and the keyboard shortcut list.
-- **AI models:** provider, model and API keys.
+- **General:** **Library location** (where your papers are stored, with **Show in Finder**), appearance (System / Light / Dark), an optional OpenAlex API key with **Test key** (raises Discover's rate limit), and the keyboard shortcut list. At the bottom, in a red box, **Delete all papers and data** empties your library: see [Start over](#start-over-delete-all-papers-and-data).
+- **AI models:** provider, model (live list from the provider) and API keys.
 - **Watch folders**, **Duplicates** (review and merge copies of the same paper) and **Backup** (create or restore a backup file, optionally encrypted with a passphrase).
 
 ---
@@ -179,7 +194,22 @@ What testers should know:
 
 ## Your data and privacy
 
-Everything is stored on your Mac in `~/Library/Application Support/researchhub/`:
+### Where your papers are stored
+
+**Everything ResearchHub saves lives in one folder on your Mac:**
+
+```
+~/Library/Application Support/researchhub/
+```
+
+(`~` is your home folder, so in full: `/Users/<your name>/Library/Application Support/researchhub/`.)
+
+- This is the same folder whether you run ResearchHub from **Applications** or from source. `ResearchHub.app` itself holds no papers, so replacing or deleting the app does not touch your library.
+- **To open it:** in ResearchHub, **Settings → General → Library location → Show in Finder** (there are also **Open** buttons for `papers/` and `notebooks/`). Or in Finder choose **Go → Go to Folder…** (`⇧⌘G`) and paste the path above. Finder hides `~/Library` by default, which is why you won't find it by browsing.
+- **To move to a new Mac:** quit ResearchHub, copy this folder to the same place on the new Mac, then open ResearchHub there. Or use Settings → Backup.
+- Each person who installs ResearchHub gets their own folder on their own Mac.
+
+What's inside:
 
 | Path | Contents |
 | --- | --- |
@@ -193,7 +223,7 @@ Preferences (appearance, layout, AI keys and models, the OpenAlex key) are store
 
 **What goes online, and only when you use it:**
 - **AI features** send your question and text from the selected papers to the AI provider you chose, using your key.
-- **Discover** and identifier imports send your search terms to arXiv, PubMed (NCBI), OpenAlex, Crossref or ORCID.
+- **Discover** and identifier imports send your search terms or identifiers to arXiv, PubMed (NCBI), OpenAlex, Crossref or ORCID. Fetching a PDF also contacts PubMed Central's open-access archive (hosted on Amazon S3) and the publisher's site.
 - Links you click open in your web browser.
 
 Nothing else leaves your Mac. There is no account, analytics or sync.
@@ -202,11 +232,35 @@ Nothing else leaves your Mac. There is no account, analytics or sync.
 
 **Older data:** builds before 2026-11-28 kept the library in a `data/` folder inside the project. The first launch of a newer build copies it into the folder above, once, without changing the original.
 
+### Start over: delete all papers and data
+
+**Settings → General → Delete all papers and data** (the red box at the bottom) empties your library.
+
+1. Click the red **Delete all papers and data…** button. ResearchHub lists what will go: the number of papers, PDF files (and their size), highlights and sticky notes, categories, and notebook notes. Consider **Create a backup** first.
+2. Optionally tick **Also reset settings** to clear appearance, layout, the OpenAlex key and your AI API keys too. Left unticked, your settings and keys stay.
+3. Type `DELETE` (capital letters) in the box. **Delete everything** stays disabled until you do.
+4. Click **Delete everything**. The window reloads with an empty library.
+
+**It can be undone until you empty the Trash.** Nothing is erased: all library files (`researchhub-data.json`, `papers/`, `notebooks/`, and old `researchhub-data.*.json` backups) are moved together into one folder in the Trash, named `ResearchHub library (deleted <date> <time>)`. To get your library back: quit ResearchHub, open that folder from the Trash, and move everything inside it back into `~/Library/Application Support/researchhub/`, replacing what's there. API keys cleared with **Also reset settings** are erased, not moved to the Trash, so keep a copy of them.
+
+If macOS won't move the files to the Trash, ResearchHub puts everything back where it was, deletes nothing, and shows why.
+
 ---
 
 ## What's new
 
 Plain-language summary of recent work. Technical details are in the [Changelog](#changelog).
+
+**December 2026: start over**
+- **Settings → General → Delete all papers and data** empties your library after you type `DELETE`. The red button lists exactly what will go, and everything goes to the Trash, so you can restore it until you empty the Trash. Resetting settings and API keys is optional.
+
+**December 2026: bulk import, PDF finding, current AI models**
+- **Paste a list** in Add item imports many links or IDs at once, with a preview and per-item results.
+- DOI and PubMed imports now find the free PDF from PubMed Central, OpenAlex, arXiv or the publisher. Papers saved without a PDF get **Find PDF** and **Attach PDF file…**. Titles no longer show publisher markup such as `<scp>MRI</scp>`.
+- arXiv search finds papers by title ("Attention is all you need", "Set Transformers") and keeps working when arXiv's API is busy.
+- AI models updated to current Claude, OpenAI and Gemini releases, with a live model list from each provider. xAI and DeepSeek were removed for now.
+- An OpenAlex key that OpenAlex rejects no longer breaks Discover; the app searches without it and says why. **Test key** checks a key.
+- Opening a paper shows its Details beside the PDF. Settings shows where your library is stored.
 
 **December 2026: a real Mac app**
 - ResearchHub builds as a normal Mac app with its own icon. You install it from a DMG into Applications, and one download works on both Apple Silicon and Intel Macs.
@@ -315,17 +369,20 @@ Ad-hoc builds need the "Open Anyway" step on other Macs. To let anyone open Rese
 ```
 electron/
   main.ts         Main process: window, menus, IPC handlers, JSON store, PDF parsing,
-                  identifier import (arXiv, DOI, PubMed, PMC, bioRxiv, medRxiv), AI providers,
-                  backups, watch folders, citation export, auto-update guard
-  discover.ts     Discover search and feeds: arXiv, PubMed (E-utilities), OpenAlex, Crossref, ORCID
+                  identifier import (arXiv, DOI, PubMed, PMC, bioRxiv, medRxiv), open-access
+                  PDF finding, backups, watch folders, citation export, auto-update guard
+  ai.ts           AI provider calls (Anthropic, OpenAI, Gemini) and live model lists
+  text.ts         Strips publisher markup (<scp>, <jats:p>, entities) from titles/abstracts
+  discover.ts     Discover search and feeds: arXiv (with OpenAlex fallback), PubMed (E-utilities),
+                  OpenAlex, Crossref, ORCID
   knowledge.ts    Library search (full-text + semantic), duplicates, citation graph
   preload.ts      contextBridge → window.researchAPI (typed in src/types.ts)
   database.ts     SQLite + FTS5 layer: written but not wired in
   launcher.js     App entry point; works around node_modules/electron shadowing the built-in module
 src/
   App.tsx         App state, data loading, actions, title bar and view routing
-  lib/            api.ts (IPC wrapper), ai.ts (providers, presets, prompts), highlights.ts,
-                  format.ts, view.ts (types, palette, local prefs)
+  lib/            api.ts (IPC wrapper), ai.ts (providers, model lists, prompts), highlights.ts,
+                  identifiers.ts (parses pasted link lists), format.ts, view.ts (types, palette, prefs)
   components/     Sidebar, PdfViewer (reader, highlights, sticky notes), ChatPanel, PaperForm,
                   Markdown, icons, ui (Modal, Menu, Segmented, Toast, ProgressRing, EmptyState, Spinner)
   views/          LibraryView, ReaderView, NotebooksView, SearchView, DiscoverView,
@@ -349,13 +406,15 @@ The interface talks to the main process only through `window.researchAPI` (see `
 - **Large download.** The universal DMG is about 200 MB because it contains the runtime for both Apple Silicon and Intel.
 - **Highlights are text-only and single-page.** A selection spanning two pages is highlighted on the first page only. Figures and equations can't be area-highlighted yet. Scanned PDFs without a text layer can't be highlighted.
 - **One-word topics are ambiguous in Discover.** A category named "Diffusion" also matches papers on cultural or chemical diffusion. Follow a more specific topic (for example "diffusion models") or turn off sources you don't need.
-- **Rate limits.** OpenAlex has a small shared budget without a key (add a free one in Settings → General). PubMed and arXiv can also throttle bursts; the app retries once, then shows which source failed.
+- **Rate limits.** OpenAlex has a small shared budget without a key (add a free one in Settings → General). PubMed throttles bursts; the app retries once, then shows which source failed. arXiv's API often answers 429 or times out; arXiv searches then use OpenAlex's copy of arXiv for two minutes, which can lag new arXiv submissions by a day or two.
+- **Some publishers block PDF downloads by apps** (Wiley, bioRxiv/medRxiv, Elsevier, PubMed Central's web pages). ResearchHub doesn't try to get around those blocks; it uses open-access copies elsewhere, and otherwise saves the paper's details so you can attach the PDF yourself.
 - **AI chat is single-turn and not saved.** Each question is answered on its own, and conversations are cleared when the app restarts.
 - **API keys are stored unencrypted** in the app's local storage. They should move to the macOS Keychain.
 - **Partial write serialization.** Paper edits and reading progress are serialized; some other updates (imports, categories) are not, so two landing at the same instant can drop one change. The file itself can't be corrupted.
 - **The whole library file is rewritten on every change.** This is fine for hundreds of papers but will slow down for very large libraries. `electron/database.ts` (SQLite) was started but isn't connected.
 - **Paper notes are matched by title.** Renaming a paper starts a new note; the old one stays in "Paper Notes".
-- **AI model presets are dated.** Custom model IDs work, but the presets in `src/lib/ai.ts` should be refreshed.
+- **Built-in model lists age.** The live list (fetched with your key) stays current; the built-in fallback in `src/lib/ai.ts` was checked on 2026-12-05 and needs occasional refreshing.
+- **AI answers aren't streamed.** The app waits for the whole answer, so long answers from thinking models can take a while.
 - **Electron 30 is end-of-life.** Upgrading past 32 also requires replacing `File.path` (drag-and-drop) with `webUtils.getPathForFile`.
 - **No automated tests.** Verification has been manual plus scripted UI runs.
 
@@ -365,13 +424,13 @@ The interface talks to the main process only through `window.researchAPI` (see `
 
 1. **Developer ID signing and notarization**, then auto-updates through GitHub Releases.
 2. **Richer annotations:** area highlights over figures, highlights across pages, AI comment threads on a highlight, export of highlights and notes to Markdown.
-3. **API keys in the Keychain** and a "Test key" button.
+3. **API keys in the Keychain**, and "Test key" for AI providers (OpenAlex has one).
 4. **Multi-turn AI conversations** with saved history per paper.
 5. **SQLite storage** (using `electron/database.ts`) with per-record writes and a migration from JSON, which also removes the remaining write race.
 6. **Reading-list ordering and goals**, and a "continue reading" shelf.
 7. **Category descriptions and sub-categories.**
 8. **Tests:** unit tests for `knowledge.ts` and the identifier parsers, plus a Playwright smoke test of the packaged app.
-9. **Upgrade Electron** and refresh the AI model presets.
+9. **Upgrade Electron**; stream AI answers; bring back xAI and DeepSeek when wanted.
 
 ---
 
@@ -381,7 +440,17 @@ The interface talks to the main process only through `window.researchAPI` (see `
 
 **"ResearchHub is damaged and can't be opened."** The download was altered or not signed. Rebuild with `npm run dist:local` and re-send. As a last resort, a tester can run `xattr -dr com.apple.quarantine /Applications/ResearchHub.app`.
 
-**The installed app shows an empty library.** Make sure it is a build from 2026-11-28 or later. The library lives in `~/Library/Application Support/researchhub/`; check for `researchhub-data.json` there.
+**I deleted my library by mistake.** If you haven't emptied the Trash, it's there as `ResearchHub library (deleted <date> <time>)`. Quit ResearchHub, move everything inside that folder back into `~/Library/Application Support/researchhub/` (replace what's there), and reopen the app. See [Start over](#start-over-delete-all-papers-and-data).
+
+**The installed app shows an empty library.** Make sure it is a build from 2026-11-28 or later. The library lives in `~/Library/Application Support/researchhub/`; check for `researchhub-data.json` there (Settings → General → Show in Finder).
+
+**Discover shows "OpenAlex rejected your API key".** OpenAlex didn't recognize the key in Settings → General, so the search ran without it. Click **Test key**. A brand-new key only works after you click the link in OpenAlex's activation email. Otherwise copy the key again from openalex.org/settings/api (just the key, with no spaces or quotes), or clear the field.
+
+**Discover says arXiv's search service "returned HTTP 429" or "timed out".** arXiv is rate-limiting. Results still appear, taken from OpenAlex's copy of arXiv, and the app tries arXiv itself again after two minutes.
+
+**A DOI import saved the paper without a PDF.** No open-access copy could be downloaded, often because the publisher blocks apps. Open the paper, click **Find PDF** to try again, or download the PDF in your browser (**Open source**) and click **Attach PDF file…**.
+
+**AI says "HTTP 404 … model may not exist".** The model ID isn't available to your key. Go to Settings → AI models, click **Refresh models**, and pick one from the list.
 
 **`npm run dev` fails with "Electron failed to install correctly" or Electron won't start.** The Electron download may have been skipped. Run:
 ```bash
@@ -409,6 +478,25 @@ rm -rf ~/Library/Application\ Support/researchhub
 ## Changelog
 
 Newest first. Each entry says what changed, why, and where, so later work can pick up the context.
+
+### 2026-12-05: Delete all papers and data
+- **What:** Settings → General ends with a red "Delete all papers and data" section (`DeleteLibrarySection` in `src/modals/SettingsModal.tsx`, `.danger-*` styles in `src/styles.css`). The red button opens an inline confirmation that lists counts (papers, PDF files with size, highlights and sticky notes, categories, notebook notes), offers **Also reset settings**, and enables **Delete everything** only when the field reads exactly `DELETE`. **Cancel** closes it without changes.
+- **How:** new IPC `research:reset-library` → `resetLibrary()` in `electron/main.ts`. Under the store lock, after pending writes finish, it closes watch-folder watchers, moves every library entry in `userData` (`researchhub-data*`, `papers/`, `notebooks/`, the unused early `researchhub.db*`, and any leftover staging folder) into `ResearchHub library (deleted YYYY-MM-DD HH.MM.SS)`, and sends that folder to the Trash with `shell.trashItem`. If anything fails, the moved items are renamed back and the error says nothing was deleted. Chromium's own files (Local Storage, caches) are untouched. It keeps or creates `.legacy-data-imported`, so the one-time legacy import can't bring old papers back on the next dev launch, and recreates empty `papers/` and `notebooks/`. The renderer then clears per-paper `rh-last-page:*` keys (or every `rh-*` key when resetting settings), leaves a message in `sessionStorage` (`rh-flash`), and reloads. App shows that message as a toast on load. Toasts longer than 90 characters stay up for 7 s.
+- **Why Trash and not delete:** a mistaken reset should be recoverable. The typed `DELETE` and the red styling guard against accidental clicks; the Trash covers a deliberate click that's regretted later.
+- `research:get-library-location` now also returns `paperRecords`, `categoryCount`, `highlightCount` and `noteFiles` for the confirmation list. PDFs are counted from `papers/` and shown separately from papers, because that folder can hold PDFs that no paper points to (the user's library has 76 PDFs for 72 papers).
+- **Verified:** `reset.mjs` drove the dev and packaged builds against a synthetic two-paper profile (no real library data). Checked: the section and buttons render red; counts are right; the button stays disabled for empty, lower-case `delete` and partial input; Cancel deletes nothing; after **Delete everything** the window reloads empty with the toast; `papers/` and `notebooks/` are empty, old backups are gone, no staging folder remains, the legacy marker is kept; the OpenAlex key survives unless **Also reset settings** is ticked; no console errors. The test folders were confirmed in `~/.Trash`. The full regression (`pkgfull.mjs`) still passes on the packaged build. Not tested: the rollback path when the Trash refuses, which is hard to trigger on purpose.
+
+### 2026-12-05: Bulk import, PDF finding, arXiv search, current AI models
+- **Library location shown.** Settings → General opens with "Library location": the `userData` path (`~/Library/Application Support/researchhub/`), PDF count and size, and **Show in Finder** / **Open** buttons. New IPC `research:get-library-location` and `research:reveal-library`. README has a "Where your papers are stored" section.
+- **Paste a list.** Add item has **One item** / **Paste a list** modes (`src/modals/Modals.tsx`). `src/lib/identifiers.ts` parses pasted lines (strips bullets, numbering, quotes and markdown links; recognizes arXiv incl. `arxiv.org/abs|pdf`, alphaXiv, Hugging Face papers and `10.48550/arXiv.*` DOIs; DOI; PMID; PMC; bioRxiv/medRxiv; PDF and other URLs), dedupes, and flags papers already in the library. Import uses the existing `batchImportIdentifiers` IPC; rows show live progress from `batch-import-progress` and per-item results, with **Retry failed**. Consecutive arXiv items are spaced 1.5 s apart.
+- **Imports reuse existing papers.** `importIdentifier` first looks for the paper in the library (by DOI, arXiv ID, PMID or PMC ID; PubMed records also by their DOI) and returns it, fetching its PDF if missing, instead of creating a duplicate.
+- **Open-access PDF resolver** (`findOpenAccessPdfs`, `downloadFirstPdf`, `pdfFromLandingPage` in `electron/main.ts`). **Why:** `https://doi.org/10.1002/hbm.70313` failed because Crossref's only link had `content-type: unspecified`, and Wiley returns 403 to any app. PubMed Central's `/pdf/` pages and bioRxiv now sit behind bot checks, so PubMed/PMC/bioRxiv imports had silently stopped getting PDFs. The resolver tries: NCBI's PMC open-data bucket (`pmc-oa-opendata.s3.amazonaws.com/PMCxxxx.N/PMCxxxx.N.pdf`, an official NCBI distribution), OpenAlex `best_oa_location` and other locations, arXiv, Crossref PDF links, then the landing page's `citation_pdf_url`. It never tries to defeat bot protection. `downloadPdfToTemp` no longer retries 4xx responses or HTML pages. The PMC ID converter moved to `pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/`, and PMC URLs in the `pmc.ncbi.nlm.nih.gov/articles/PMC…` form are recognized.
+- **Find PDF / Attach PDF file…** in the reader for metadata-only papers (IPC `research:find-pdf`, `research:attach-pdf`; `attachPdfFile` keeps the record's details and stores the file as `papers/<id>.pdf`).
+- **Markup in titles and abstracts.** New `electron/text.ts` (`cleanMarkup`, `hasMarkup`) strips JATS/HTML tags (`<scp>`, `<i>`, `<sub>`, `<jats:p>`…) and decodes entities (`&#x2009;`). It's used by Crossref/PubMed/bioRxiv parsing, `updatePaper`, `createMetadataOnlyPaper` and Discover. `normalizeStore` cleans existing records on load, so old titles like "Diffusion <scp>MRI</scp>" display correctly. PubMed titles lose their trailing period, and structured abstracts keep their section labels as paragraphs.
+- **arXiv search fixed** (`electron/discover.ts`). **Why:** the old query ANDed every word as `all:` terms (`all:is AND all:all AND all:you …`); arXiv doesn't index stopwords, so "Attention is all you need" matched nothing. "Set Transformers" also missed the singular "Set Transformer". Now `arxivQuery(text, "title" | "keywords")` drops stopwords, matches singular and plural forms, and asks for a title phrase or all title words first (arXiv's own relevance order buried the exact title under the 8,506 broad matches). It widens to abstracts when titles return fewer than 10. `rankByTitleMatch` re-ranks locally. arXiv requests are throttled to one per 3.1 s and aren't retried on 429. **Fallback:** on 429, timeout or 503, `searchArxivViaOpenAlex` queries OpenAlex filtered to arXiv (`locations.source.id:S4306400194`), merges duplicate records of one arXiv paper (keeping the fuller title), notes it under the results, and skips arXiv for two minutes. The latest feed uses the same fallback.
+- **OpenAlex 401.** **Why:** OpenAlex answers 401 "API key not found" for an unknown or not-yet-activated key, instead of falling back to anonymous access. Keys are now cleaned (`cleanOpenAlexKey` handles quotes, `api_key=` and URLs). A rejected key is remembered for the session and requests are retried without it, with a notice. Settings → General has **Test key** (IPC `research:check-openalex-key`, which calls `/rate-limit`).
+- **AI providers** (new `electron/ai.ts`). Providers are now Anthropic, OpenAI and Gemini; xAI and DeepSeek were removed at the user's request (their stored keys are kept). Built-in model lists were checked against each provider's docs on 2026-12-05 (`src/lib/ai.ts`). Defaults: `claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`. Old saved models (Claude 3.x/4.0, GPT-4.x/5.4, Gemini 1.x/2.x) migrate to the defaults. **Live lists:** `research:list-ai-models` calls Anthropic `GET /v1/models`, OpenAI `GET /v1/models` (filtered to chat models) and Gemini `GET v1beta/models` (filtered to `generateContent`). The list is cached in localStorage (`rh-ai-model-lists-v1`), refreshed daily when Settings → AI models opens, or on **Refresh models**. **Request fixes:** `temperature` removed everywhere (current Claude and GPT models reject it). Anthropic now uses `anthropic-version: 2026-10-21` and `max_tokens: 16000` (it was 1200, too small for models that think first), handles `stop_reason: "refusal"`, and sends `fallbacks: "default"` with beta `server-side-fallback-2026-07-01` for Opus 5.5/5, Sonnet 5.5 and Fable 5.x (retrying without it if rejected). Gemini sends the key in the `x-goog-api-key` header and uses `systemInstruction`. Errors show the provider's message plus a hint.
+- **Reader opens with Details.** `openPaper` defaults the side panel to "details"; "Ask AI" still opens the assistant panel.
 
 ### 2026-12-05: README reorganized
 - Rewrote this README around readers and maintainers: which file to download, installing (including the tester "Open Anyway" steps), a task-by-task usage guide, keyboard shortcuts, data and privacy (what goes online), a plain-language "What's new", and step-by-step rebuild and update instructions.
@@ -463,4 +551,6 @@ Newest first. Each entry says what changed, why, and where, so later work can pi
 - **Code structure:** the 3,300-line `App.tsx` was split into `src/lib`, `src/components`, `src/views` and `src/modals`, and about 20 unused files from an abandoned refactor were deleted. The five session-log markdown files were merged into this README.
 
 ### How these changes were verified
-Changes were checked by driving the real Electron app with Playwright (`playwright-core`'s `_electron`) against a **scratch copy** of the user's data, passed with `--user-data-dir`, so the real library was never touched. Each run clicked through the affected flows and took screenshots. The packaged app was tested the same way, by launching `release/mac-universal/ResearchHub.app/Contents/MacOS/ResearchHub` directly. For anything that touches stored data, test this way: never point automated runs at `~/Library/Application Support/researchhub`.
+Round of 2026-12-05 (bulk import, PDFs, arXiv, AI): a Playwright script (`dev.mjs`) drove the dev build (`RH_RENDERER=dist`) against a fresh scratch copy of the library, with stored API keys removed. Checked: titles with markup cleaned on load; opening a paper shows PDF + Details; **Find PDF** attached the PMC copy of `10.1002/hbm.70313` in about 3 s; a pasted list recognized, deduped and imported 3 of 3 (and a PMID resolved to the existing DOI record, with no duplicate); arXiv searches put "Attention Is All You Need" and "Set Transformer: A Framework…" first, both from arXiv's own API (title-first query) and from the OpenAlex fallback when arXiv answered 429 or timed out; a fake OpenAlex key gave results plus the warning, and **Test key** reported it invalid; Settings showed the library path, the three providers and the new models; fake AI keys produced readable 401/400 errors from all three providers. Real AI keys were not used, so the live model-list parsing was checked against the providers' documented response shapes, not a real account. The same script then ran against the packaged universal build (`release/mac-universal/ResearchHub.app`) with the same results before it was copied to /Applications.
+
+Earlier rounds: changes were checked by driving the real Electron app with Playwright (`playwright-core`'s `_electron`) against a **scratch copy** of the user's data, passed with `--user-data-dir`, so the real library was never touched. Each run clicked through the affected flows and took screenshots. The packaged app was tested the same way, by launching `release/mac-universal/ResearchHub.app/Contents/MacOS/ResearchHub` directly. For anything that touches stored data, test this way: never point automated runs at `~/Library/Application Support/researchhub`.

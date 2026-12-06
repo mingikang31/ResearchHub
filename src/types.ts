@@ -265,7 +265,33 @@ export type AIAnswer = {
   paperIds?: string[];
 };
 
-export type AIProvider = "openai" | "anthropic" | "gemini" | "xai" | "deepseek";
+export type AIProvider = "openai" | "anthropic" | "gemini";
+
+export type AIModelOption = { id: string; label: string };
+
+export type LibraryLocation = {
+  root: string;
+  displayRoot: string;
+  papersDir: string;
+  notesDir: string;
+  storePath: string;
+  pdfCount: number;
+  pdfBytes: number;
+  /** Papers in the library, with or without a PDF. */
+  paperRecords: number;
+  /** Categories other than Uncategorized. */
+  categoryCount: number;
+  /** Highlights and sticky notes across all papers. */
+  highlightCount: number;
+  /** Markdown notes in notebooks/. */
+  noteFiles: number;
+};
+
+export type ResetLibraryResult = {
+  /** Name of the folder placed in the Trash, or null if there was nothing to delete. */
+  trashedFolder: string | null;
+  itemCount: number;
+};
 
 export type AskAIOptions = {
   provider?: AIProvider;
@@ -300,6 +326,8 @@ declare global {
       listPapers: () => Promise<PaperRecord[]>;
       getPaperPdfData: (paperId: string) => Promise<Uint8Array | null>;
       importPdf: (sourcePath: string) => Promise<PaperRecord>;
+      findPdf: (paperId: string) => Promise<PaperRecord>;
+      attachPdf: (paperId: string) => Promise<PaperRecord | null>;
       updatePaper: (paperId: string, patch: PaperPatch) => Promise<PaperRecord>;
       deletePaper: (paperId: string) => Promise<void>;
       pickPdfs: () => Promise<string[]>;
@@ -312,6 +340,10 @@ declare global {
       discoveryFeed: (topic: string) => Promise<DiscoveryItem[]>;
       askAI: (paperId: string, question: string, options?: AskAIOptions) => Promise<AIAnswer>;
       askAIMulti: (paperIds: string[], question: string, options?: AskAIOptions) => Promise<AIAnswer>;
+      listAIModels: (provider: AIProvider, apiKey: string) => Promise<AIModelOption[]>;
+      getLibraryLocation: () => Promise<LibraryLocation>;
+      revealLibrary: (which?: "root" | "papers" | "notes") => Promise<void>;
+      resetLibrary: () => Promise<ResetLibraryResult>;
       searchLibrary: (query: string, mode?: LibrarySearchMode) => Promise<LibrarySearchResult[]>;
       listDuplicateGroups: () => Promise<DuplicateGroup[]>;
       mergeDuplicateGroup: (
@@ -373,6 +405,7 @@ declare global {
         orcid?: string;
         openAlexKey?: string;
       }) => Promise<DiscoverPapersResponse>;
+      checkOpenAlexKey: (key: string) => Promise<{ ok: boolean; message: string }>;
       getNoteLinkGraph: (folder: string, fileName: string) => Promise<NoteLinkGraph>;
 
       listNoteFolders: () => Promise<string[]>;

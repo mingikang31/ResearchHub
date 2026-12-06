@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import pdfParse from "pdf-parse";
 import { autoUpdater } from "electron-updater";
 import {
+  checkOpenAlexKey,
   discoverLatest,
   discoverSearch,
   discoverWorks,
@@ -15,6 +16,8 @@ import {
   type DiscoverSearchRequest,
   type DiscoverWorksRequest
 } from "./discover";
+import { askProvider, DEFAULT_AI_MODELS, isAIProvider, listProviderModels, type AIProvider } from "./ai";
+import { cleanMarkup, hasMarkup } from "./text";
 import {
   buildCitationGraph,
   buildDuplicateGroups,
@@ -577,9 +580,13 @@ function normalizeStore(parsed: Partial<StoreShape>): StoreShape {
   const papers = Array.isArray(parsed.papers)
     ? parsed.papers.map((paper) => ({
         ...paper,
+        // Earlier imports kept publisher markup such as "Diffusion <scp>MRI</scp>".
+        title: hasMarkup(paper.title) ? cleanMarkup(paper.title) || paper.title : paper.title,
         authors: Array.isArray(paper.authors) ? paper.authors : [],
         categoryId: paper.categoryId ?? UNCATEGORIZED_ID,
-        abstract: paper.abstract ?? paper.summary,
+        abstract: hasMarkup(paper.abstract ?? paper.summary)
+          ? cleanMarkup(paper.abstract ?? paper.summary, { keepParagraphs: true })
+          : paper.abstract ?? paper.summary,
         views: paper.views ?? 0,
         timeSpentSeconds: paper.timeSpentSeconds ?? 0,
         readingProgress: paper.readingProgress ?? 0,
@@ -1165,6 +1172,16 @@ function sanitizeSingleLineField(candidate: string | undefined): string | undefi
   return cleaned || undefined;
 }
 
+function cleanTitle(value: string | undefined): string | undefined {
+  if (!value) return value;
+  return hasMarkup(value) ? cleanMarkup(value) || value : value;
+}
+
+function cleanAbstract(value: string | undefined): string | undefined {
+  if (!value) return value;
+  return hasMarkup(value) ? cleanMarkup(value, { keepParagraphs: true }) || value : value;
+}
+
 function sanitizeMultilineField(candidate: string | undefined): string | undefined {
   const cleaned = (candidate ?? "").trim();
   return cleaned || undefined;
@@ -1203,19 +1220,6 @@ function extractIsbn(text: string): string | undefined {
   }
 
   return sanitizeSingleLineField(isbnMatch[1]);
-}
-
-function stripCrossrefTags(value: string | undefined): string | undefined {
-  if (!value) {
-    return undefined;
-  }
-
-  const cleaned = value
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return cleaned || undefined;
 }
 
 function estimateReferenceCount(text: string): number {
@@ -1280,13 +1284,13 @@ async function enrichFromCrossref(doi?: string): Promise<CrossrefEnrichment> {
       .slice(0, 12);
 
     return {
-      title: sanitizeSingleLineField(message.title?.[0]),
+      title: sanitizeSingleLineField(cleanMarkup(message.title?.[0])),
       authors,
       link: sanitizeSingleLineField(message.URL),
       doi: normalizeDoi(message.DOI),
       isbn: sanitizeSingleLineField(message.ISBN?.[0]),
       year: message.issued?.["date-parts"]?.[0]?.[0],
-      abstract: stripCrossrefTags(message.abstract),
+      abstract: sanitizeMultilineField(cleanMarkup(message.abstract, { keepParagraphs: true })),
       publisher: sanitizeSingleLineField(message.publisher),
       catalogue: sanitizeSingleLineField(message["container-title"]?.[0]),
       issue: sanitizeSingleLineField(message.issue),
@@ -2208,6 +2212,84 @@ async function removeWatchFolder(watchFolderId: string) {
   return state.watchFolders;
 }
 
+/* ── Delete all papers and data ─────────────────────────────────── */
+
+// Entries in userData that belong to the library. Chromium's own files (Local Storage,
+// caches, cookies) and the .legacy-data-imported marker are left alone.
+function isLibraryDataEntry(name: string): boolean {
+  return (
+    name === "papers" ||
+    name === "notebooks" ||
+    name.startsWith("researchhub-data") || // store, its .tmp files and earlier .corrupt/.pre-legacy backups
+    name.startsWith("researchhub.db") || // SQLite file from early versions
+    name.startsWith("ResearchHub library (deleted") // left behind if an earlier reset was interrupted
+  );
+}
+
+function localStampForFileName(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}.${pad(date.getMinutes())}.${pad(date.getSeconds())}`;
+}
+
+async function countFiles(dir: string, extension: string): Promise<number> {
+  let count = 0;
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (entry.isDirectory()) count += await countFiles(path.join(dir, entry.name), extension);
+    else if (entry.name.toLowerCase().endsWith(extension)) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Moves every library file (store, PDFs, notebooks, old backups) into one dated folder and
+ * sends that folder to the macOS Trash, so a reset can be undone until the Trash is emptied.
+ * If the Trash refuses, everything is moved back and nothing is lost.
+ */
+async function resetLibrary(): Promise<{ trashedFolder: string | null; itemCount: number }> {
+  return withStoreLock(async () => {
+    await storeWriteQueue;
+    // Stop watch folders first so they can't import into the emptied library.
+    for (const watcher of watchFolderWatchers.values()) watcher.close();
+    watchFolderWatchers.clear();
+
+    const root = getDataRoot();
+    const names = (await fs.readdir(root)).filter(isLibraryDataEntry);
+    const folderName = `ResearchHub library (deleted ${localStampForFileName()})`;
+    const staging = path.join(root, folderName);
+    const moved: string[] = [];
+
+    if (names.length) {
+      await fs.mkdir(staging);
+      try {
+        for (const name of names) {
+          await fs.rename(path.join(root, name), path.join(staging, name));
+          moved.push(name);
+        }
+        await shell.trashItem(staging);
+      } catch (error) {
+        for (const name of moved) {
+          await fs.rename(path.join(staging, name), path.join(root, name)).catch(() => undefined);
+        }
+        await fs.rmdir(staging).catch(() => undefined);
+        await syncWatchFolders().catch(() => undefined);
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`Couldn't move your library to the Trash, so nothing was deleted. (${reason})`);
+      }
+    }
+
+    // Keep the one-time legacy import from bringing old papers back on the next launch.
+    const markerPath = path.join(root, ".legacy-data-imported");
+    if (!(await pathExists(markerPath))) {
+      await fs.writeFile(markerPath, JSON.stringify({ libraryResetAt: new Date().toISOString() }, null, 2), "utf-8");
+    }
+    await fs.mkdir(getPapersDir(), { recursive: true });
+    await ensureNotesRoot();
+    console.log(`[Store] Library reset; moved ${moved.length} items to the Trash as "${folderName}"`);
+    return { trashedFolder: moved.length ? folderName : null, itemCount: moved.length };
+  });
+}
+
 type BackupPayload = {
   version: 1;
   createdAt: string;
@@ -2382,12 +2464,12 @@ function normalizeImportIdentifier(input: string): {
   }
 
   // Check for PMC ID
-  const pmcMatch = trimmed.match(/(?:pmc\/articles\/|PMC:?\s*)(PMC?\d+)/i)
-    ?? trimmed.match(/^(PMC\d+)$/i);
+  // "PMC123", "PMC: 123", or any PMC article URL (old www.ncbi.nlm.nih.gov/pmc/… or pmc.ncbi.nlm.nih.gov/…).
+  const pmcMatch = trimmed.match(/\bPMC:?\s*(\d+)/i);
   if (pmcMatch) {
     return {
       kind: "pmc",
-      value: pmcMatch[1].toUpperCase()
+      value: `PMC${pmcMatch[1]}`
     };
   }
 
@@ -2419,7 +2501,11 @@ function normalizeImportIdentifier(input: string): {
 
   const doiMatch =
     trimmed.match(/doi\.org\/(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/i)
-    ?? trimmed.match(/^(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)$/i);
+    ?? trimmed.match(/^(?:doi:\s*)?(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)$/i);
+  const arxivDoi = doiMatch?.[1].match(/^10\.48550\/arxiv\.(.+)$/i)?.[1];
+  if (arxivDoi && normalizeArxivId(arxivDoi)) {
+    return { kind: "arxiv", value: normalizeArxivId(arxivDoi)! };
+  }
   if (doiMatch) {
     return {
       kind: "doi",
@@ -2446,13 +2532,16 @@ function normalizeImportIdentifier(input: string): {
 
 function normalizeArxivId(input: string): string | undefined {
   let candidate = input.trim();
-  const urlMatch = candidate.match(/arxiv\.org\/(?:abs|pdf|html)\/([^?#]+)/i);
+  const urlMatch =
+    candidate.match(/(?:alpha)?arxiv\.org\/(?:abs|pdf|html|overview)\/([^?#]+)/i) ??
+    candidate.match(/huggingface\.co\/papers\/([^?#/]+)/i);
   if (urlMatch?.[1]) {
     candidate = urlMatch[1];
   }
 
   candidate = candidate
-    .replace(/^arxiv:/i, "")
+    .replace(/^arxiv:\s*/i, "")
+    .replace(/\/+$/, "")
     .replace(/\.pdf$/i, "")
     .trim();
 
@@ -2690,13 +2779,10 @@ async function fetchArxivApiMetadata(arxivId: string): Promise<ArxivResolvedMeta
 }
 
 async function fetchArxivMetadata(arxivId: string): Promise<ArxivMetadata> {
-  const [pageResult, apiResult] = await Promise.allSettled([
-    fetchArxivPageMetadata(arxivId),
-    fetchArxivApiMetadata(arxivId)
-  ]);
-
-  const page = pageResult.status === "fulfilled" ? pageResult.value : {};
-  const api = apiResult.status === "fulfilled" ? apiResult.value : {};
+  // The abstract page has everything we need; arXiv's API (which rate-limits hard) is only
+  // asked when the page didn't give us a title.
+  const page: ArxivResolvedMetadata = await fetchArxivPageMetadata(arxivId).catch(() => ({}));
+  const api: ArxivResolvedMetadata = page.title ? {} : await fetchArxivApiMetadata(arxivId).catch(() => ({}));
 
   if (!page.title && !api.title) {
     throw new Error(`No arXiv record found for ${arxivId}.`);
@@ -2818,7 +2904,8 @@ async function fetchPubMedMetadata(pmid: string): Promise<PubMedMetadata> {
   }
 
   // Extract title
-  const title = sanitizeSingleLineField(article.title) ?? `PMID: ${pmid}`;
+  // PubMed titles end with a period ("… Diffusion MRI."); drop it, but keep "?" or "…".
+  const title = sanitizeSingleLineField(cleanMarkup(article.title).replace(/(?<!\.)\.$/, "")) ?? `PMID: ${pmid}`;
 
   // Extract authors
   const authors = (article.authors?.map(a => a.name).filter(Boolean) as string[]) ?? [];
@@ -2827,11 +2914,12 @@ async function fetchPubMedMetadata(pmid: string): Promise<PubMedMetadata> {
   let abstract: string | undefined;
   const abstractMatch = xmlText.match(/<Abstract>([\s\S]*?)<\/Abstract>/i);
   if (abstractMatch) {
+    // Structured abstracts (Background/Methods/…) become separate paragraphs.
     const abstractText = abstractMatch[1]
-      .replace(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/gi, "$1 ")
-      .replace(/<[^>]+>/g, "")
+      .replace(/<AbstractText[^>]*Label="([^"]+)"[^>]*>([\s\S]*?)<\/AbstractText>/gi, "<p>$1: $2</p>")
+      .replace(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/gi, "<p>$1</p>")
       .trim();
-    abstract = sanitizeMultilineField(decodeXmlEntities(abstractText));
+    abstract = sanitizeMultilineField(cleanMarkup(abstractText, { keepParagraphs: true }));
   }
 
   // Extract DOI and PMC ID
@@ -2862,7 +2950,7 @@ async function fetchPubMedMetadata(pmid: string): Promise<PubMedMetadata> {
   // Try to get PDF from PMC if available
   let externalPdfUrl: string | undefined;
   if (pmcid) {
-    externalPdfUrl = `https://www.ncbi.nlm.nih.gov/pmc/articles/${pmcid}/pdf/`;
+    externalPdfUrl = `https://pmc.ncbi.nlm.nih.gov/articles/${pmcid}/pdf/`;
   }
 
   const publisher = sanitizeSingleLineField(article.fulljournalname);
@@ -2907,7 +2995,7 @@ async function fetchPubMedMetadata(pmid: string): Promise<PubMedMetadata> {
 
 async function fetchPMCMetadata(pmcid: string): Promise<PubMedMetadata> {
   // Convert PMC ID to PMID first, then fetch metadata
-  const convertUrl = `https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/?ids=${pmcid}&format=json`;
+  const convertUrl = `https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?ids=${encodeURIComponent(pmcid)}&format=json&tool=researchhub`;
   const convertResponse = await fetch(convertUrl);
 
   if (!convertResponse.ok) {
@@ -2915,10 +3003,11 @@ async function fetchPMCMetadata(pmcid: string): Promise<PubMedMetadata> {
   }
 
   const convertData = await convertResponse.json() as {
-    records?: Array<{ pmid?: string }>;
+    records?: Array<{ pmid?: string | number }>;
   };
 
-  const pmid = convertData.records?.[0]?.pmid;
+  const rawPmid = convertData.records?.[0]?.pmid;
+  const pmid = rawPmid !== undefined && rawPmid !== null ? String(rawPmid) : undefined;
   if (!pmid) {
     throw new Error(`Could not find PMID for PMC ID: ${pmcid}`);
   }
@@ -2950,7 +3039,7 @@ async function fetchBioRxivMetadata(doi: string): Promise<ArxivMetadata> {
     throw new Error(`No bioRxiv record found for DOI: ${doi}`);
   }
 
-  const title = sanitizeSingleLineField(paper.title) ?? `bioRxiv: ${doi}`;
+  const title = sanitizeSingleLineField(cleanMarkup(paper.title)) ?? `bioRxiv: ${doi}`;
   const authors = paper.authors?.split(";").map(a => a.trim()).filter(Boolean) ?? [];
   const abstract = sanitizeMultilineField(paper.abstract);
   const link = `https://www.biorxiv.org/content/${doi}`;
@@ -3011,7 +3100,7 @@ async function fetchMedRxivMetadata(doi: string): Promise<ArxivMetadata> {
     throw new Error(`No medRxiv record found for DOI: ${doi}`);
   }
 
-  const title = sanitizeSingleLineField(paper.title) ?? `medRxiv: ${doi}`;
+  const title = sanitizeSingleLineField(cleanMarkup(paper.title)) ?? `medRxiv: ${doi}`;
   const authors = paper.authors?.split(";").map(a => a.trim()).filter(Boolean) ?? [];
   const abstract = sanitizeMultilineField(paper.abstract);
   const link = `https://www.medrxiv.org/content/${doi}`;
@@ -3048,32 +3137,36 @@ async function fetchMedRxivMetadata(doi: string): Promise<ArxivMetadata> {
   };
 }
 
+const DOWNLOAD_USER_AGENT = "ResearchHub/1.0 (Academic Research Paper Manager)";
+
+class PermanentDownloadError extends Error {}
+
 async function downloadPdfToTemp(url: string, maxRetries = 3): Promise<string> {
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 60000); // 60 second timeout
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 60000); // 60 second timeout
-
       const response = await fetch(url, {
         signal: controller.signal,
-        headers: {
-          'User-Agent': 'ResearchHub/1.0 (Academic Research Paper Manager)'
-        }
+        headers: { "User-Agent": DOWNLOAD_USER_AGENT, Accept: "application/pdf,*/*;q=0.8" }
       });
 
-      clearTimeout(timeoutId);
-
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        // 4xx (other than rate limiting) won't change on retry: publisher blocks, missing files.
+        const message = `HTTP ${response.status}${response.statusText ? `: ${response.statusText}` : ""}`;
+        if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+          throw new PermanentDownloadError(message);
+        }
+        throw new Error(message);
       }
 
       const bytes = Buffer.from(await response.arrayBuffer());
 
-      // Verify it's actually a PDF
-      if (bytes.length < 4 || bytes.toString('utf8', 0, 4) !== '%PDF') {
-        throw new Error('Downloaded file is not a valid PDF');
+      // Verify it's actually a PDF (sites often answer with an HTML login or bot-check page).
+      if (bytes.length < 4 || bytes.toString("utf8", 0, 4) !== "%PDF") {
+        throw new PermanentDownloadError("the link returned a web page, not a PDF");
       }
 
       const tempPath = path.join(app.getPath("temp"), `researchhub-import-${randomUUID()}.pdf`);
@@ -3081,17 +3174,194 @@ async function downloadPdfToTemp(url: string, maxRetries = 3): Promise<string> {
       return tempPath;
     } catch (error) {
       lastError = error as Error;
-      console.warn(`Download attempt ${attempt}/${maxRetries} failed for ${url}:`, error);
+      console.warn(`Download attempt ${attempt}/${maxRetries} failed for ${url}:`, (error as Error).message);
+      if (error instanceof PermanentDownloadError) break;
 
       if (attempt < maxRetries) {
         // Exponential backoff: wait 2^attempt seconds
         const delayMs = Math.min(1000 * Math.pow(2, attempt), 10000);
-        await new Promise(resolve => setTimeout(resolve, delayMs));
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
-  throw new Error(`Failed to download PDF after ${maxRetries} attempts: ${lastError?.message || 'Unknown error'}`);
+  throw new Error(`Couldn't download the PDF (${lastError?.message || "unknown error"})`);
+}
+
+/* ── Finding an open-access PDF for a DOI / PubMed record ─────────────
+ * Publishers such as Wiley and bioRxiv refuse automated downloads, even for open-access
+ * papers. The same papers are usually also available from sources that welcome programs:
+ * PubMed Central's open-data bucket (an official NCBI service), repositories that OpenAlex
+ * knows about, and arXiv. We try those first, then the publisher's own links. */
+
+type OpenAccessLookup = {
+  urls: string[];
+  pmcid?: string;
+  pmid?: string;
+  title?: string;
+  authors?: string[];
+  year?: number;
+  venue?: string;
+  landingPage?: string;
+};
+
+async function fetchJsonQuietly<T>(url: string, timeoutMs = 15000): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal, headers: { "User-Agent": DOWNLOAD_USER_AGENT, Accept: "application/json" } });
+    return response.ok ? ((await response.json()) as T) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizePmcid(value?: string | null): string | undefined {
+  const digits = value?.match(/(\d{4,})\/?$/)?.[1] ?? value?.match(/PMC(\d+)/i)?.[1];
+  return digits ? `PMC${digits}` : undefined;
+}
+
+/** The PDF in NCBI's PMC open-access bucket (latest version), if the article is in it. */
+async function pmcOpenDataPdf(pmcid: string): Promise<string | undefined> {
+  const id = normalizePmcid(pmcid);
+  if (!id) return undefined;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(
+      `https://pmc-oa-opendata.s3.amazonaws.com/?list-type=2&prefix=${encodeURIComponent(`${id}.`)}&max-keys=500`,
+      { signal: controller.signal, headers: { "User-Agent": DOWNLOAD_USER_AGENT } }
+    );
+    if (!response.ok) return undefined;
+    const xml = await response.text();
+    const pdfs = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)]
+      .map((match) => match[1])
+      .map((key) => ({ key, version: Number(key.match(/^PMC\d+\.(\d+)\/PMC\d+\.\1\.pdf$/)?.[1] ?? Number.NaN) }))
+      .filter((entry) => Number.isFinite(entry.version))
+      .sort((a, b) => b.version - a.version);
+    return pdfs[0] ? `https://pmc-oa-opendata.s3.amazonaws.com/${pdfs[0].key}` : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function arxivIdFromLocation(url?: string | null): string | undefined {
+  return url?.match(/arxiv\.org\/(?:abs|pdf)\/([^?#]+?)(?:v\d+)?(?:\.pdf)?$/i)?.[1];
+}
+
+async function findOpenAccessPdfs(ids: { doi?: string; pmcid?: string; pmid?: string }): Promise<OpenAccessLookup> {
+  type Location = { landing_page_url?: string | null; pdf_url?: string | null };
+  type Work = {
+    title?: string;
+    publication_year?: number;
+    ids?: { pmid?: string; pmcid?: string };
+    authorships?: Array<{ author?: { display_name?: string } }>;
+    primary_location?: (Location & { source?: { display_name?: string } | null }) | null;
+    best_oa_location?: Location | null;
+    locations?: Location[];
+  };
+  const lookup = ids.doi
+    ? `doi:${ids.doi}`
+    : ids.pmid
+      ? `pmid:${ids.pmid}`
+      : ids.pmcid
+        ? `pmcid:${normalizePmcid(ids.pmcid)}`
+        : "";
+  const select = "title,publication_year,ids,authorships,primary_location,best_oa_location,locations";
+  const work = lookup
+    ? await fetchJsonQuietly<Work>(`https://api.openalex.org/works/${encodeURIComponent(lookup)}?select=${select}`)
+    : null;
+
+  const pmcid = normalizePmcid(ids.pmcid) ?? normalizePmcid(work?.ids?.pmcid);
+  const pmid = ids.pmid ?? work?.ids?.pmid?.match(/(\d+)\/?$/)?.[1];
+  const urls: string[] = [];
+  const add = (url?: string | null) => {
+    if (url && /^https?:\/\//i.test(url) && !urls.includes(url)) urls.push(url);
+  };
+
+  if (pmcid) add(await pmcOpenDataPdf(pmcid));
+  add(work?.best_oa_location?.pdf_url);
+  add(work?.primary_location?.pdf_url);
+  for (const location of work?.locations ?? []) add(location.pdf_url);
+  for (const location of work?.locations ?? []) {
+    const arxivId = arxivIdFromLocation(location.landing_page_url ?? location.pdf_url);
+    if (arxivId) add(`https://arxiv.org/pdf/${arxivId}`);
+  }
+
+  if (ids.doi) {
+    const crossref = await fetchJsonQuietly<{ message?: { link?: Array<{ URL?: string; "content-type"?: string }> } }>(
+      `https://api.crossref.org/works/${encodeURIComponent(ids.doi)}`
+    );
+    for (const link of crossref?.message?.link ?? []) {
+      const type = (link["content-type"] ?? "").toLowerCase();
+      if (type.includes("pdf") || (type === "unspecified" && /pdf/i.test(link.URL ?? ""))) add(link.URL);
+    }
+  }
+
+  return {
+    urls,
+    pmcid,
+    pmid,
+    title: work?.title ? cleanMarkup(work.title) : undefined,
+    authors: (work?.authorships ?? []).map((entry) => entry.author?.display_name ?? "").filter(Boolean).slice(0, 12),
+    year: work?.publication_year,
+    venue: work?.primary_location?.source?.display_name ?? undefined,
+    landingPage: ids.doi ? `https://doi.org/${ids.doi}` : undefined
+  };
+}
+
+/** Last resort: the publisher page's <meta name="citation_pdf_url">, which many journals provide. */
+async function pdfFromLandingPage(pageUrl?: string): Promise<string | undefined> {
+  if (!pageUrl) return undefined;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(pageUrl, {
+      signal: controller.signal,
+      headers: { "User-Agent": DOWNLOAD_USER_AGENT, Accept: "text/html,application/xhtml+xml" }
+    });
+    if (!response.ok || !(response.headers.get("content-type") ?? "").includes("html")) return undefined;
+    const html = (await response.text()).slice(0, 400000);
+    const meta =
+      html.match(/<meta[^>]+name=["']citation_pdf_url["'][^>]*content=["']([^"']+)["']/i)?.[1] ??
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]*name=["']citation_pdf_url["']/i)?.[1];
+    return meta ? new URL(meta.replace(/&amp;/g, "&"), response.url).toString() : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Try each candidate once; returns the first that yields a real PDF. */
+async function downloadFirstPdf(
+  urls: string[],
+  lastResort?: () => Promise<string | undefined>
+): Promise<{ path: string; url: string } | null> {
+  const tried = new Set<string>();
+  for (const url of urls) {
+    tried.add(url);
+    try {
+      return { path: await downloadPdfToTemp(url, 2), url };
+    } catch {
+      // Try the next source.
+    }
+  }
+  const extra = lastResort ? await lastResort() : undefined;
+  if (extra && !tried.has(extra)) {
+    try {
+      return { path: await downloadPdfToTemp(extra, 2), url: extra };
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 async function createMetadataOnlyPaper(metadata: Partial<PaperRecord> & Pick<PaperRecord, "title">): Promise<PaperRecord> {
@@ -3111,20 +3381,20 @@ async function createMetadataOnlyPaper(metadata: Partial<PaperRecord> & Pick<Pap
     sourceType: "metadata",
     externalUrl: metadata.externalUrl ?? metadata.link,
     externalPdfUrl: metadata.externalPdfUrl,
-    title: metadata.title,
+    title: cleanTitle(metadata.title) || metadata.title,
     authors: metadata.authors ?? [],
     link: metadata.link,
     doi: metadata.doi,
     isbn: metadata.isbn,
     year: metadata.year,
-    abstract: metadata.abstract,
+    abstract: cleanAbstract(metadata.abstract),
     publisher: metadata.publisher,
     catalogue: metadata.catalogue,
     issue: metadata.issue,
     pages: metadata.pages,
     series: metadata.series,
     citationBibtex: metadata.citationBibtex,
-    summary: metadata.summary ?? metadata.abstract ?? "",
+    summary: cleanAbstract(metadata.summary ?? metadata.abstract) ?? "",
     rawText: metadata.rawText ?? "",
     referenceEstimate: metadata.referenceEstimate ?? 0,
     importedAt: new Date().toISOString(),
@@ -3139,8 +3409,41 @@ async function createMetadataOnlyPaper(metadata: Partial<PaperRecord> & Pick<Pap
   return withPdfUrl(paper);
 }
 
+/** A paper already in the library that this identifier points at, if any. */
+async function findExistingPaper(target: ReturnType<typeof normalizeImportIdentifier>): Promise<PaperRecord | undefined> {
+  const state = await readStore();
+  const value = target.value.toLowerCase();
+  return state.papers.find((paper) => {
+    const links = [paper.link, paper.externalUrl, paper.externalPdfUrl].filter(Boolean).map((link) => link!.toLowerCase());
+    switch (target.kind) {
+      case "doi":
+      case "biorxiv":
+      case "medrxiv":
+        return paper.doi?.toLowerCase() === value;
+      case "arxiv":
+        return (
+          paper.doi?.toLowerCase() === `10.48550/arxiv.${value}` ||
+          links.some((link) => normalizeArxivId(link)?.toLowerCase() === value)
+        );
+      case "pubmed":
+        return links.some((link) => link.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)/)?.[1] === value);
+      case "pmc":
+        return links.some((link) => link.match(/\bpmc(\d+)/)?.[1] === value.replace(/^pmc/, ""));
+      default:
+        return false;
+    }
+  });
+}
+
 async function importIdentifier(input: string) {
   const target = normalizeImportIdentifier(input);
+
+  // Already in the library: reuse it, and fetch the PDF if it was saved without one.
+  const existing = await findExistingPaper(target);
+  if (existing) {
+    if (existing.localPath && (await pathExists(existing.localPath))) return withPdfUrl(existing);
+    return findPdfForPaper(existing.id).catch(() => withPdfUrl(existing));
+  }
 
   if (target.kind === "pdf-url") {
     const downloadedPath = await downloadPdfToTemp(target.value);
@@ -3208,45 +3511,21 @@ async function importIdentifier(input: string) {
     }
   }
 
-  if (target.kind === "pubmed") {
-    const metadata = await fetchPubMedMetadata(target.value);
-
-    if (metadata.externalPdfUrl) {
-      try {
-        const downloadedPath = await downloadPdfToTemp(metadata.externalPdfUrl);
-        const imported = await importPdf(downloadedPath);
-
-        return updatePaper(imported.id, {
-          title: metadata.title,
-          authors: metadata.authors,
-          link: metadata.link,
-          externalUrl: metadata.link,
-          externalPdfUrl: metadata.externalPdfUrl,
-          sourceType: "metadata",
-          doi: metadata.doi,
-          year: metadata.year,
-          abstract: metadata.abstract,
-          publisher: metadata.publisher,
-          catalogue: metadata.catalogue,
-          issue: metadata.issue,
-          pages: metadata.pages,
-          series: metadata.volume,
-          citationBibtex: metadata.citationBibtex,
-          summary: metadata.summary
-        });
-      } catch (error) {
-        console.warn(`Failed to download PDF from PMC:`, error);
-        // Fall through to metadata-only import
-      }
+  if (target.kind === "pubmed" || target.kind === "pmc") {
+    const metadata = target.kind === "pubmed" ? await fetchPubMedMetadata(target.value) : await fetchPMCMetadata(target.value);
+    // The same paper may already be in the library under its DOI.
+    const sameDoi = metadata.doi ? await findExistingPaper({ kind: "doi", value: metadata.doi }) : undefined;
+    if (sameDoi) {
+      if (sameDoi.localPath && (await pathExists(sameDoi.localPath))) return withPdfUrl(sameDoi);
+      return findPdfForPaper(sameDoi.id).catch(() => withPdfUrl(sameDoi));
     }
-
-    return createMetadataOnlyPaper({
-      sourceType: "metadata",
+    const lookup = await findOpenAccessPdfs({ doi: metadata.doi, pmcid: metadata.pmcid, pmid: metadata.pmid });
+    const found = await downloadFirstPdf(lookup.urls, () => pdfFromLandingPage(lookup.landingPage));
+    const details = {
       title: metadata.title,
       authors: metadata.authors,
       link: metadata.link,
       externalUrl: metadata.link,
-      externalPdfUrl: metadata.externalPdfUrl,
       doi: metadata.doi,
       year: metadata.year,
       abstract: metadata.abstract,
@@ -3257,58 +3536,17 @@ async function importIdentifier(input: string) {
       series: metadata.volume,
       citationBibtex: metadata.citationBibtex,
       summary: metadata.summary
-    });
-  }
+    };
 
-  if (target.kind === "pmc") {
-    const metadata = await fetchPMCMetadata(target.value);
-
-    if (metadata.externalPdfUrl) {
-      try {
-        const downloadedPath = await downloadPdfToTemp(metadata.externalPdfUrl);
-        const imported = await importPdf(downloadedPath);
-
-        return updatePaper(imported.id, {
-          title: metadata.title,
-          authors: metadata.authors,
-          link: metadata.link,
-          externalUrl: metadata.link,
-          externalPdfUrl: metadata.externalPdfUrl,
-          sourceType: "metadata",
-          doi: metadata.doi,
-          year: metadata.year,
-          abstract: metadata.abstract,
-          publisher: metadata.publisher,
-          catalogue: metadata.catalogue,
-          issue: metadata.issue,
-          pages: metadata.pages,
-          series: metadata.volume,
-          citationBibtex: metadata.citationBibtex,
-          summary: metadata.summary
-        });
-      } catch (error) {
-        console.warn(`Failed to download PDF from PMC:`, error);
-        // Fall through to metadata-only import
-      }
+    if (found) {
+      const imported = await importPdf(found.path);
+      return updatePaper(imported.id, { ...details, externalPdfUrl: found.url, sourceType: "metadata" });
     }
 
     return createMetadataOnlyPaper({
+      ...details,
       sourceType: "metadata",
-      title: metadata.title,
-      authors: metadata.authors,
-      link: metadata.link,
-      externalUrl: metadata.link,
-      externalPdfUrl: metadata.externalPdfUrl,
-      doi: metadata.doi,
-      year: metadata.year,
-      abstract: metadata.abstract,
-      publisher: metadata.publisher,
-      catalogue: metadata.catalogue,
-      issue: metadata.issue,
-      pages: metadata.pages,
-      series: metadata.volume,
-      citationBibtex: metadata.citationBibtex,
-      summary: metadata.summary
+      externalPdfUrl: lookup.urls[0] ?? metadata.externalPdfUrl
     });
   }
 
@@ -3316,8 +3554,11 @@ async function importIdentifier(input: string) {
     const metadata = await fetchBioRxivMetadata(target.value);
 
     try {
-      const downloadedPath = await downloadPdfToTemp(metadata.externalPdfUrl);
-      const imported = await importPdf(downloadedPath);
+      // bioRxiv blocks automated downloads; PubMed Central or a repository often has a copy.
+      const lookup = await findOpenAccessPdfs({ doi: metadata.doi ?? target.value });
+      const found = await downloadFirstPdf([...lookup.urls, metadata.externalPdfUrl]);
+      if (!found) throw new Error("No downloadable PDF found");
+      const imported = await importPdf(found.path);
 
       return updatePaper(imported.id, {
         title: metadata.title,
@@ -3358,8 +3599,11 @@ async function importIdentifier(input: string) {
     const metadata = await fetchMedRxivMetadata(target.value);
 
     try {
-      const downloadedPath = await downloadPdfToTemp(metadata.externalPdfUrl);
-      const imported = await importPdf(downloadedPath);
+      // medRxiv blocks automated downloads; PubMed Central or a repository often has a copy.
+      const lookup = await findOpenAccessPdfs({ doi: metadata.doi ?? target.value });
+      const found = await downloadFirstPdf([...lookup.urls, metadata.externalPdfUrl]);
+      if (!found) throw new Error("No downloadable PDF found");
+      const imported = await importPdf(found.path);
 
       return updatePaper(imported.id, {
         title: metadata.title,
@@ -3397,66 +3641,50 @@ async function importIdentifier(input: string) {
   }
 
   if (target.kind === "doi") {
-    const metadata = await enrichFromCrossref(target.value);
-    const crossrefResponse = await fetch(`https://api.crossref.org/works/${encodeURIComponent(target.value)}`);
-    let pdfUrl: string | undefined;
+    const doi = target.value;
+    const [metadata, lookup] = await Promise.all([enrichFromCrossref(doi), findOpenAccessPdfs({ doi })]);
+    const link = metadata.link ?? `https://doi.org/${doi}`;
+    const found = await downloadFirstPdf(lookup.urls, () => pdfFromLandingPage(lookup.landingPage));
+    const citationBibtex = await fetchBibtexFromDoi(doi).catch(() => undefined);
+    const details = {
+      title: metadata.title ?? lookup.title,
+      authors: metadata.authors?.length ? metadata.authors : lookup.authors,
+      link,
+      externalUrl: link,
+      doi: metadata.doi ?? doi,
+      year: metadata.year ?? lookup.year,
+      abstract: metadata.abstract,
+      publisher: metadata.publisher,
+      catalogue: metadata.catalogue ?? lookup.venue,
+      issue: metadata.issue,
+      pages: metadata.pages,
+      series: metadata.series,
+      citationBibtex,
+      summary: metadata.abstract
+    };
 
-    if (crossrefResponse.ok) {
-      const payload = (await crossrefResponse.json()) as {
-        message?: {
-          link?: Array<{
-            URL?: string;
-            "content-type"?: string;
-          }>;
-        };
-      };
-      pdfUrl = payload.message?.link?.find((entry) =>
-        (entry["content-type"] ?? "").toLowerCase().includes("pdf")
-      )?.URL;
-    }
-
-    if (pdfUrl) {
-      const downloadedPath = await downloadPdfToTemp(pdfUrl);
-      const imported = await importPdf(downloadedPath);
+    if (found) {
+      const imported = await importPdf(found.path);
       return updatePaper(imported.id, {
-        title: metadata.title ?? imported.title,
-        authors: metadata.authors ?? imported.authors,
-        link: metadata.link ?? `https://doi.org/${target.value}`,
-        doi: metadata.doi ?? target.value,
-        year: metadata.year,
-        abstract: metadata.abstract,
-        publisher: metadata.publisher,
-        catalogue: metadata.catalogue,
-        issue: metadata.issue,
-        pages: metadata.pages,
-        series: metadata.series,
-        summary: metadata.abstract
+        ...details,
+        title: details.title ?? imported.title,
+        authors: details.authors?.length ? details.authors : imported.authors,
+        summary: details.summary ?? imported.summary,
+        externalPdfUrl: found.url
       });
     }
 
     return createMetadataOnlyPaper({
+      ...details,
       sourceType: "doi",
-      title: metadata.title ?? target.value,
-      authors: metadata.authors ?? [],
-      link: metadata.link ?? `https://doi.org/${target.value}`,
-      externalUrl: metadata.link ?? `https://doi.org/${target.value}`,
-      doi: metadata.doi ?? target.value,
-      year: metadata.year,
-      abstract: metadata.abstract,
-      publisher: metadata.publisher,
-      catalogue: metadata.catalogue,
-      issue: metadata.issue,
-      pages: metadata.pages,
-      series: metadata.series,
-      citationBibtex: await fetchBibtexFromDoi(target.value),
-      summary: metadata.abstract
+      title: details.title ?? doi,
+      authors: details.authors ?? [],
+      externalPdfUrl: lookup.urls[0]
     });
   }
 
   throw new Error("Unsupported identifier type.");
 }
-
-type AIProvider = "openai" | "anthropic" | "gemini" | "xai" | "deepseek";
 
 type AskAIOptions = {
   provider?: AIProvider;
@@ -3464,13 +3692,16 @@ type AskAIOptions = {
   apiKey?: string;
 };
 
-const DEFAULT_AI_MODELS: Record<AIProvider, string> = {
-  openai: "gpt-5.4-mini",
-  anthropic: "claude-sonnet-4-20250514",
-  gemini: "gemini-2.5-flash",
-  xai: "grok-4",
-  deepseek: "deepseek-chat"
-};
+function resolveAIOptions(options?: AskAIOptions) {
+  const provider: AIProvider = isAIProvider(options?.provider) ? options.provider : "anthropic";
+  const model = options?.model?.trim() || DEFAULT_AI_MODELS[provider];
+  const apiKey = options?.apiKey?.trim() ?? "";
+  return { provider, model, apiKey };
+}
+
+function withNote(result: { usedModel: string; answer: string; note?: string }): { usedModel: string; answer: string } {
+  return { usedModel: result.usedModel, answer: result.note ? `${result.answer}\n\n_${result.note}_` : result.answer };
+}
 
 function buildAIPrompt(paper: PaperRecord, contextSnippet: string, question: string): {
   system: string;
@@ -3503,155 +3734,6 @@ function buildMultiPaperAIPrompt(papers: PaperRecord[], question: string): {
   };
 }
 
-async function askOpenAICompatible(
-  endpoint: string,
-  apiKey: string,
-  model: string,
-  system: string,
-  user: string
-): Promise<{ usedModel: string; answer: string }> {
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.2,
-      messages: [
-        {
-          role: "system",
-          content: system
-        },
-        {
-          role: "user",
-          content: user
-        }
-      ]
-    })
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`AI request failed: ${errorText}`);
-  }
-
-  const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    model?: string;
-  };
-
-  return {
-    usedModel: payload.model ?? model,
-    answer: payload.choices?.[0]?.message?.content ?? "No answer returned."
-  };
-}
-
-async function askAnthropic(
-  apiKey: string,
-  model: string,
-  system: string,
-  user: string
-): Promise<{ usedModel: string; answer: string }> {
-  const response = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01"
-    },
-    body: JSON.stringify({
-      model,
-      system,
-      max_tokens: 1200,
-      temperature: 0.2,
-      messages: [
-        {
-          role: "user",
-          content: user
-        }
-      ]
-    })
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`AI request failed: ${errorText}`);
-  }
-
-  const payload = (await response.json()) as {
-    content?: Array<{ type?: string; text?: string }>;
-    model?: string;
-  };
-
-  const answer = (payload.content ?? [])
-    .filter((entry) => entry.type === "text")
-    .map((entry) => entry.text ?? "")
-    .join("\n")
-    .trim();
-
-  return {
-    usedModel: payload.model ?? model,
-    answer: answer || "No answer returned."
-  };
-}
-
-async function askGemini(
-  apiKey: string,
-  model: string,
-  system: string,
-  user: string
-): Promise<{ usedModel: string; answer: string }> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: `${system}\n\n${user}` }]
-        }
-      ],
-      generationConfig: {
-        temperature: 0.2
-      }
-    })
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    if (response.status === 404 || errorText.includes("\"NOT_FOUND\"")) {
-      throw new Error(
-        `AI request failed: ${errorText}\nTry a newer Gemini model such as gemini-2.5-flash or gemini-2.5-pro in AI Settings.`
-      );
-    }
-    throw new Error(`AI request failed: ${errorText}`);
-  }
-
-  const payload = (await response.json()) as {
-    candidates?: Array<{
-      content?: {
-        parts?: Array<{ text?: string }>;
-      };
-    }>;
-    modelVersion?: string;
-  };
-
-  const answer = payload.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text ?? "")
-    .join("\n")
-    .trim();
-
-  return {
-    usedModel: payload.modelVersion ?? model,
-    answer: answer || "No answer returned."
-  };
-}
-
 async function askAI(paperId: string, question: string, options?: AskAIOptions) {
   const state = await readStore();
   const paper = state.papers.find((record) => record.id === paperId);
@@ -3660,9 +3742,7 @@ async function askAI(paperId: string, question: string, options?: AskAIOptions) 
   }
 
   const contextSnippet = (paper.rawText ?? paper.abstract ?? paper.summary ?? "").slice(0, 6000);
-  const provider = options?.provider ?? "openai";
-  const model = options?.model?.trim() || DEFAULT_AI_MODELS[provider];
-  const apiKey = options?.apiKey?.trim();
+  const { provider, model, apiKey } = resolveAIOptions(options);
 
   if (!apiKey) {
     return {
@@ -3674,52 +3754,8 @@ async function askAI(paperId: string, question: string, options?: AskAIOptions) 
   }
 
   const { system, user } = buildAIPrompt(paper, contextSnippet, question);
-
-  let providerResult: { usedModel: string; answer: string };
-
-  switch (provider) {
-    case "openai":
-      providerResult = await askOpenAICompatible(
-        "https://api.openai.com/v1/chat/completions",
-        apiKey,
-        model,
-        system,
-        user
-      );
-      break;
-    case "xai":
-      providerResult = await askOpenAICompatible(
-        "https://api.x.ai/v1/chat/completions",
-        apiKey,
-        model,
-        system,
-        user
-      );
-      break;
-    case "deepseek":
-      providerResult = await askOpenAICompatible(
-        "https://api.deepseek.com/chat/completions",
-        apiKey,
-        model,
-        system,
-        user
-      );
-      break;
-    case "anthropic":
-      providerResult = await askAnthropic(apiKey, model, system, user);
-      break;
-    case "gemini":
-      providerResult = await askGemini(apiKey, model, system, user);
-      break;
-    default:
-      throw new Error(`Unsupported AI provider: ${provider}`);
-  }
-
-  return {
-    usedModel: providerResult.usedModel,
-    contextSnippet,
-    answer: providerResult.answer
-  };
+  const result = withNote(await askProvider(provider, apiKey, model, system, user));
+  return { ...result, contextSnippet };
 }
 
 async function askAIMulti(paperIds: string[], question: string, options?: AskAIOptions) {
@@ -3729,9 +3765,7 @@ async function askAIMulti(paperIds: string[], question: string, options?: AskAIO
     throw new Error("Select at least one paper.");
   }
 
-  const provider = options?.provider ?? "openai";
-  const model = options?.model?.trim() || DEFAULT_AI_MODELS[provider];
-  const apiKey = options?.apiKey?.trim();
+  const { provider, model, apiKey } = resolveAIOptions(options);
   const prompt = buildMultiPaperAIPrompt(papers, question);
 
   if (!apiKey) {
@@ -3743,52 +3777,8 @@ async function askAIMulti(paperIds: string[], question: string, options?: AskAIO
     };
   }
 
-  let providerResult: { usedModel: string; answer: string };
-
-  switch (provider) {
-    case "openai":
-      providerResult = await askOpenAICompatible(
-        "https://api.openai.com/v1/chat/completions",
-        apiKey,
-        model,
-        prompt.system,
-        prompt.user
-      );
-      break;
-    case "xai":
-      providerResult = await askOpenAICompatible(
-        "https://api.x.ai/v1/chat/completions",
-        apiKey,
-        model,
-        prompt.system,
-        prompt.user
-      );
-      break;
-    case "deepseek":
-      providerResult = await askOpenAICompatible(
-        "https://api.deepseek.com/chat/completions",
-        apiKey,
-        model,
-        prompt.system,
-        prompt.user
-      );
-      break;
-    case "anthropic":
-      providerResult = await askAnthropic(apiKey, model, prompt.system, prompt.user);
-      break;
-    case "gemini":
-      providerResult = await askGemini(apiKey, model, prompt.system, prompt.user);
-      break;
-    default:
-      throw new Error(`Unsupported AI provider: ${provider}`);
-  }
-
-  return {
-    usedModel: providerResult.usedModel,
-    contextSnippet: prompt.contextSnippet,
-    paperIds,
-    answer: providerResult.answer
-  };
+  const result = withNote(await askProvider(provider, apiKey, model, prompt.system, prompt.user));
+  return { ...result, contextSnippet: prompt.contextSnippet, paperIds };
 }
 
 async function pickPdfs() {
@@ -3873,6 +3863,65 @@ async function importPdf(sourcePath: string) {
   return withPdfUrl(paper);
 }
 
+/** Store a PDF file as the PDF of an existing (metadata-only) paper, keeping its details. */
+async function attachPdfFile(paperId: string, filePath: string, sourceUrl?: string) {
+  let parsed: Awaited<ReturnType<typeof parsePdfMetadata>> | undefined;
+  try {
+    parsed = await parsePdfMetadata(filePath);
+  } catch {
+    parsed = undefined;
+  }
+  return withStoreLock(async () => {
+    const state = await readStore();
+    const index = state.papers.findIndex((paper) => paper.id === paperId);
+    if (index === -1) throw new Error("Paper not found.");
+    const current = state.papers[index];
+    await fs.mkdir(getPapersDir(), { recursive: true });
+    const destination = path.join(getPapersDir(), `${current.id}.pdf`);
+    await fs.copyFile(filePath, destination);
+    const next: PaperRecord = {
+      ...current,
+      sourcePath: filePath,
+      localPath: destination,
+      externalPdfUrl: sourceUrl ?? current.externalPdfUrl,
+      rawText: parsed?.rawText || current.rawText,
+      referenceEstimate: parsed?.referenceEstimate || current.referenceEstimate,
+      abstract: current.abstract || parsed?.abstract,
+      summary: current.summary || parsed?.summary || ""
+    };
+    state.papers[index] = next;
+    await writeStore(state);
+    return withPdfUrl(next);
+  });
+}
+
+/** Look for an open-access PDF for a paper saved without one, and attach it. */
+async function findPdfForPaper(paperId: string) {
+  const state = await readStore();
+  const paper = state.papers.find((entry) => entry.id === paperId);
+  if (!paper) throw new Error("Paper not found.");
+  if (paper.localPath && (await pathExists(paper.localPath))) return withPdfUrl(paper);
+
+  const links = [paper.link, paper.externalUrl, paper.externalPdfUrl].filter((value): value is string => Boolean(value));
+  const arxivId =
+    links.map((link) => normalizeArxivId(link)).find(Boolean) ??
+    (paper.doi?.match(/^10\.48550\/arxiv\.(.+)$/i)?.[1] ? normalizeArxivId(paper.doi.replace(/^10\.48550\/arxiv\./i, "")) : undefined);
+  const pmid = links.map((link) => link.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)/)?.[1]).find(Boolean);
+  const pmcid = links.map((link) => link.match(/\bPMC(\d+)/i)?.[1]).find(Boolean);
+
+  const lookup = await findOpenAccessPdfs({ doi: paper.doi, pmid, pmcid: pmcid ? `PMC${pmcid}` : undefined });
+  const candidates = [...(arxivId ? [`https://arxiv.org/pdf/${arxivId}`] : []), ...lookup.urls];
+  if (paper.externalPdfUrl && !candidates.includes(paper.externalPdfUrl)) candidates.push(paper.externalPdfUrl);
+  const found = await downloadFirstPdf(candidates, () => pdfFromLandingPage(lookup.landingPage ?? paper.link));
+  if (!found) {
+    throw new Error(
+      "Couldn't find a PDF that can be downloaded automatically. The publisher may only allow downloads in a browser — " +
+        "open the paper online, save the PDF, then use “Attach PDF file…”."
+    );
+  }
+  return attachPdfFile(paperId, found.path, found.url);
+}
+
 async function updatePaper(paperId: string, patch: PaperPatch) {
   return withStoreLock(() => updatePaperUnlocked(paperId, patch));
 }
@@ -3913,14 +3962,14 @@ async function updatePaperUnlocked(paperId: string, patch: PaperPatch) {
 
   const nextDoi = hasField("doi") ? normalizeDoi(patch.doi) : current.doi;
   const nextLink = hasField("link") ? normalizeText(patch.link) : current.link;
-  const nextAbstract = hasField("abstract") ? normalizeMultiline(patch.abstract) : current.abstract;
+  const nextAbstract = hasField("abstract") ? cleanAbstract(normalizeMultiline(patch.abstract)) : current.abstract;
 
   const next: PaperRecord = {
     ...current,
     sourceType: hasField("sourceType") ? patch.sourceType ?? current.sourceType : current.sourceType,
     externalUrl: hasField("externalUrl") ? normalizeText(patch.externalUrl) : current.externalUrl,
     externalPdfUrl: hasField("externalPdfUrl") ? normalizeText(patch.externalPdfUrl) : current.externalPdfUrl,
-    title: hasField("title") ? normalizeText(patch.title) || current.title : current.title,
+    title: hasField("title") ? cleanTitle(normalizeText(patch.title)) || current.title : current.title,
     authors: nextAuthors,
     link: nextLink,
     doi: nextDoi,
@@ -4462,6 +4511,16 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle("research:delete-paper", (_event, paperId: string) => deletePaper(paperId));
   ipcMain.handle("research:pick-pdfs", () => pickPdfs());
+  ipcMain.handle("research:find-pdf", (_event, paperId: string) => findPdfForPaper(paperId));
+  ipcMain.handle("research:attach-pdf", async (_event, paperId: string) => {
+    const result = await dialog.showOpenDialog({
+      title: "Attach a PDF",
+      properties: ["openFile"],
+      filters: [{ name: "PDF", extensions: ["pdf"] }]
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return attachPdfFile(paperId, result.filePaths[0]);
+  });
   ipcMain.handle("research:list-highlights", (_event, paperId: string) => listHighlights(paperId));
   ipcMain.handle("research:add-highlight", (_event, paperId: string, highlight: SavedHighlight) =>
     addHighlight(paperId, highlight)
@@ -4474,6 +4533,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("research:discover-search", (_event, request: DiscoverSearchRequest) => discoverSearch(request));
   ipcMain.handle("research:discover-latest", (_event, request: DiscoverLatestRequest) => discoverLatest(request));
   ipcMain.handle("research:discover-works", (_event, request: DiscoverWorksRequest) => discoverWorks(request));
+  ipcMain.handle("research:check-openalex-key", (_event, key: unknown) => checkOpenAlexKey(typeof key === "string" ? key : ""));
   ipcMain.handle("research:search-library", (_event, query: string, mode: LibrarySearchMode) =>
     searchLibrary(query, mode)
   );
@@ -4484,6 +4544,47 @@ app.whenReady().then(async () => {
   ipcMain.handle("research:ask-ai", (_event, paperId: string, question: string, options?: AskAIOptions) =>
     askAI(paperId, question, options)
   );
+  ipcMain.handle("research:get-library-location", async () => {
+    const root = getDataRoot();
+    let paperCount = 0;
+    let sizeBytes = 0;
+    try {
+      const files = await fs.readdir(getPapersDir());
+      for (const file of files) {
+        if (!file.toLowerCase().endsWith(".pdf")) continue;
+        paperCount += 1;
+        sizeBytes += (await fs.stat(path.join(getPapersDir(), file)).catch(() => ({ size: 0 }))).size;
+      }
+    } catch {
+      // No papers folder yet.
+    }
+    const home = app.getPath("home");
+    const state = await readStore().catch(() => emptyStore());
+    return {
+      root,
+      displayRoot: root.startsWith(home) ? `~${root.slice(home.length)}` : root,
+      papersDir: getPapersDir(),
+      notesDir: getNotesRoot(),
+      storePath: getStorePath(),
+      pdfCount: paperCount,
+      pdfBytes: sizeBytes,
+      paperRecords: state.papers.length,
+      categoryCount: state.categories.filter((category) => category.id !== UNCATEGORIZED_ID).length,
+      highlightCount: Object.values(state.highlights).reduce((total, list) => total + (Array.isArray(list) ? list.length : 0), 0),
+      noteFiles: await countFiles(getNotesRoot(), ".md")
+    };
+  });
+  ipcMain.handle("research:reset-library", () => resetLibrary());
+  ipcMain.handle("research:reveal-library", async (_event, which: unknown) => {
+    const target = which === "papers" ? getPapersDir() : which === "notes" ? getNotesRoot() : getDataRoot();
+    await fs.mkdir(target, { recursive: true });
+    const error = await shell.openPath(target);
+    if (error) throw new Error(error);
+  });
+  ipcMain.handle("research:list-ai-models", (_event, provider: unknown, apiKey: unknown) => {
+    if (!isAIProvider(provider)) throw new Error("Unknown AI provider.");
+    return listProviderModels(provider, typeof apiKey === "string" ? apiKey : "");
+  });
   ipcMain.handle("research:ask-ai-multi", (_event, paperIds: string[], question: string, options?: AskAIOptions) =>
     askAIMulti(paperIds, question, options)
   );
@@ -4504,7 +4605,18 @@ app.whenReady().then(async () => {
   ipcMain.handle("research:batch-import-identifiers", async (_event, inputs: string[]) => {
     const results: Array<{ success: boolean; identifier: string; paper?: PaperRecord; error?: string }> = [];
 
+    let previousWasArxiv = false;
     for (const input of inputs) {
+      // Space out arXiv downloads a little; arXiv throttles clients that fetch in bursts.
+      const isArxiv = (() => {
+        try {
+          return normalizeImportIdentifier(input).kind === "arxiv";
+        } catch {
+          return false;
+        }
+      })();
+      if (isArxiv && previousWasArxiv) await new Promise((resolve) => setTimeout(resolve, 1500));
+      previousWasArxiv = isArxiv;
       try {
         const paper = await importIdentifier(input);
         results.push({ success: true, identifier: input, paper });
