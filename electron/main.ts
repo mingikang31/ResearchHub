@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, Menu, clipboard, nativeTheme } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
-import { watch as watchFs, type FSWatcher } from "node:fs";
+import { readFileSync, watch as watchFs, type FSWatcher } from "node:fs";
 import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
@@ -4403,6 +4403,20 @@ function setupAutoUpdater() {
     return;
   }
 
+  // Only check when a real release feed is configured (build.publish in package.json).
+  // Ad-hoc signed builds shared with testers have none, and Squirrel.Mac can't update them.
+  const feedPath = path.join(process.resourcesPath, "app-update.yml");
+  let feed = "";
+  try {
+    feed = readFileSync(feedPath, "utf-8");
+  } catch {
+    feed = "";
+  }
+  if (!feed || feed.includes("YOUR_GITHUB_OWNER")) {
+    updateStatus = "Updates are not configured for this build";
+    return;
+  }
+
   autoUpdater.autoDownload = true;
   autoUpdater.on("checking-for-update", () => {
     updateStatus = "Checking for updates";
@@ -4420,7 +4434,9 @@ function setupAutoUpdater() {
     updateStatus = "Update downloaded. Will install on restart.";
   });
 
-  void autoUpdater.checkForUpdatesAndNotify();
+  autoUpdater.checkForUpdatesAndNotify().catch((error) => {
+    updateStatus = `Update check failed: ${error instanceof Error ? error.message : String(error)}`;
+  });
 }
 
 app.whenReady().then(async () => {

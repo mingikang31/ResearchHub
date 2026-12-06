@@ -1,108 +1,236 @@
 # ResearchHub
 
-A local-first macOS desktop app for collecting, reading, annotating and understanding research papers, with AI help that uses your own API key. Built with Electron, React and TypeScript. Everything (PDFs, metadata, notes) stays on your Mac.
+ResearchHub is a macOS app for collecting, reading, annotating and understanding research papers. It keeps your library on your own Mac: PDFs, metadata, highlights and notes never leave your computer unless you use an online feature (AI or Discover). AI features use your own API key from the provider you choose.
 
-The design takes cues from [Research by UNMS](https://un.ms/research): a warm, paper-like library with color-coded categories, a full-width reader with an info panel and AI side panel, and a topic-based discovery page.
+It is built with Electron, React and TypeScript. The design takes cues from [Research by UNMS](https://un.ms/research): a warm, paper-like library with color-coded categories, a full-width reader with margin notes and an AI side panel, and a topic-based Discover page.
 
 ---
 
 ## Contents
 
-- [Features](#features)
-- [Using the app](#using-the-app)
-- [Build and run](#build-and-run)
-- [Where your data lives](#where-your-data-lives)
+**Using ResearchHub**
+- [Download: which file to get](#download-which-file-to-get)
+- [Install](#install)
+- [Features at a glance](#features-at-a-glance)
+- [How to use the app](#how-to-use-the-app)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Your data and privacy](#your-data-and-privacy)
+
+**Building and maintaining**
+- [What's new](#whats-new)
+- [Develop and run from source](#develop-and-run-from-source)
+- [Rebuild the Mac app](#rebuild-the-mac-app)
+- [Update the app](#update-the-app)
+- [Signed and notarized builds](#signed-and-notarized-builds)
 - [Project layout](#project-layout)
-- [Known bugs and limitations](#known-bugs-and-limitations)
-- [What to build next](#what-to-build-next)
+- [Known limitations](#known-limitations)
+- [Roadmap](#roadmap)
 - [Troubleshooting](#troubleshooting)
 - [Changelog](#changelog)
 
 ---
 
-## Features
+## Download: which file to get
 
-### Library
-- **Collections page** for All papers, Recent, Reading list and each category: large title, stats (papers, reading list, finished, total reading time), and frequent-author chips that filter the view.
-- **Cards or list layout**, cards tinted by category color, with year, authors, time read and a reading-progress ring.
-- **Filter** by title, author, year, DOI or publisher (press `/`), and **sort** by recently opened, recently added, title or year.
-- **Categories**: create, rename, recolor and delete them; drag a card onto a sidebar category to file it. New items are filed into the category you are viewing.
-- **Reading list**: bookmark any paper from its card, its menu, or the reader.
-- **Per-paper actions menu**: edit details, reading list, Ask AI, explore citations, copy BibTeX/RIS, save a citation file, delete (with confirmation).
+Each build produces these files in the project's `release/` folder:
 
-### Adding papers
-- **PDF files** from the picker (`⌘O`) or by dragging them anywhere into the window.
-- **Identifiers and links**: arXiv IDs/links, DOIs, PubMed IDs (`PMID:…`), PMC IDs, bioRxiv/medRxiv DOIs, and direct PDF URLs. Paste several, one per line, to batch-import.
-- **Metadata review** after a PDF import, prefilled from the PDF.
-- **Watch folders**: PDFs saved into a watched folder are imported automatically (Settings → Watch folders).
+| File | Use it for |
+| --- | --- |
+| **`ResearchHub-<version>-universal.dmg`** | **The download.** Share this file to install ResearchHub. It works on Apple Silicon and Intel Macs. About 200 MB. |
+| `ResearchHub-<version>-universal-mac.zip` | The same app in a zip. An alternative when a DMG is inconvenient (for example, some upload sites). |
+| `mac-universal/ResearchHub.app` | The app itself, unpacked. Use it to install on the Mac you built on. |
+| `*.blockmap`, `builder-debug.yml`, `*-temp/` | Build by-products for auto-update and debugging. Don't share these. |
 
-### Reader
-- Full-width PDF reader with a breadcrumb title bar (`My Library › ● Category › Paper`).
-- **Only nearby pages render**, so long PDFs open quickly. Floating controls show the page number (type to jump) and zoom (buttons, `+`/`−`/`0`, or pinch).
-- **Reading position**: "Continue at page N" when you reopen a paper. **Reading progress** updates as you scroll, and reading time counts only while the window is focused.
-- **Highlighter and sticky notes**: select text and pick one of five colors, or choose **Note** to highlight it and pin a sticky note in the margin. **Click any highlight** to open its note, or start one if it has none. Notes sit in the margin on the side where their passage is (left or right of the page), aligned with it, joined by a connector line, and arranged automatically so they never overlap. Notes show only your text, clamped to a few lines until you edit them. The **⋯** button opens the quoted passage, color, Ask AI and delete. An empty note disappears when you leave it. Hide or show all margin notes from the floating controls; narrow windows use a single right-hand margin. Sticky notes are separate from the Markdown notes in the side panel.
-- **Select text** for AI actions too: *Explain*, *Define*, *Why it matters* (sent to the AI panel) or *Copy*.
-- **Side panel** with four tabs:
-  - **Details**: inline-editable metadata (category, title, year, authors, abstract, link, DOI, ISBN, publisher, catalogue, issue, pages, series, custom BibTeX) plus reading stats.
-  - **Highlights**: every highlight and sticky note in reading order; click one to jump to it.
-  - **Notes**: a Markdown note for this paper, autosaved into the "Paper Notes" notebook with a link back to the paper.
-  - **Ask AI**: chat grounded in this paper's text.
-- Link-only items (no local PDF) show an abstract card with *Open source* / *Open PDF online*.
+The current version is **1.0.0**, so the file to share is `release/ResearchHub-1.0.0-universal.dmg`.
 
-### Notebooks
-- Folder tree of Markdown notes with note counts and inline create/rename/delete.
-- Write, Split or Preview modes. The editor autosaves (`⌘S` saves now) and shows Saved / Edited / Saving status.
-- Wiki links: `[[Note name]]`, `[[paper:Title]]`; paper embeds: `{{paper:Title}}`; math with KaTeX (`$x^2$`). Links and backlinks are listed under the preview.
+`release/` is not committed to git. To get a DMG to someone, upload it to a file-sharing service, AirDrop it, or attach it to a GitHub Release.
 
-### Search
-- **Full-text** search over titles, abstracts, extracted PDF text, notes and highlights; **semantic** search for related ideas.
-- **Saved searches** that re-run on click and report how many new matches appeared.
-
-### Discover
-- **Latest for you**: a newest-first feed built from your followed topics and categories, pulled from **arXiv, PubMed and OpenAlex** (plus Crossref if enabled). You choose the window (past week, month, 3 months or year). Results must mention a topic in their title or abstract, and topics are interleaved so narrow ones aren't crowded out.
-- **Search** with a scope switch:
-  - **Papers** across arXiv, PubMed, OpenAlex and Crossref (toggle sources), sorted by relevance or newest.
-  - **Authors** from OpenAlex and **ORCID**, showing affiliation, ORCID iD, works, citations and topics, with **Latest papers** by that researcher.
-  - **Journals** and venues from OpenAlex, with **Latest papers** from each.
-- **Google Scholar** opens in your browser for the same query. It has no public API, so it can't be searched from inside the app.
-- **Topic chips** grouped by field. **Follow** a topic to add it to your feed and get a new-results count.
-- Results show source, publication date, venue and citations, and are marked **In library** when you already have them. **Add to library** imports by arXiv ID, PubMed ID or DOI.
-
-### Citation explorer
-- A radial graph around a focus paper showing papers it cites that are in your library, closely related papers, and external references (by DOI). Click a library node to re-center on it.
-- Grouped lists below with *Focus* / *Open* actions and keyword themes.
-
-### Assistant
-- Pick one or more context papers, then ask questions, compare, find agreements and disagreements, or draft a literature review.
-- Providers: OpenAI, Anthropic, Google Gemini, xAI and DeepSeek, each with preset or custom model IDs. Keys are set in Settings → AI models.
-
-### General
-- Light, dark, or follow-the-system appearance; a collapsible sidebar (`⌘\`); native macOS title bar with traffic lights.
-- Duplicate detection and merge (Settings → Duplicates).
-- Backup and restore, optionally encrypted with a passphrase (Settings → Backup).
-- Keyboard: `⌘1`–`⌘6` switch views, `⌘K` search, `/` filter the library, `⌘N` new note, `⌘S` save note, `⌘,` settings.
+**Requirements:** macOS 10.15 (Catalina) or later, on an Apple Silicon or Intel Mac. The installed app takes about 520 MB.
 
 ---
 
-## Using the app
+## Install
 
-1. **Add papers.** Click **Add item** (top right) and choose PDFs, or paste arXiv IDs, DOIs or links. You can also drop PDFs on the window.
-2. **Organize.** Create categories with **New category +** in the sidebar, then drag cards onto them or pick a category in a paper's **Details**. Bookmark papers to build a **Reading list**.
-3. **Read.** Click a card. Use the round buttons in the title bar to bookmark, cite, open the source, or open the **Details / Notes / Ask AI** panel. Select text in the PDF to have the AI explain it.
-4. **Set up AI** (optional). Open **Settings → AI models**, choose a provider and model, and paste your API key.
-5. **Take notes.** Use the reader's **Notes** tab for per-paper notes, or **Notebooks** for anything else. Link papers with `[[paper:Title]]`.
-6. **Find more.** **Search** looks inside your library; **Discover** searches the wider literature and topic feeds.
+### On the Mac that built it
+Open the DMG and drag **ResearchHub** onto **Applications**, or run:
+
+```bash
+ditto release/mac-universal/ResearchHub.app /Applications/ResearchHub.app
+```
+
+Then open it from Applications, Launchpad or Spotlight. Apps you build yourself open without any security prompt.
+
+### On someone else's Mac (testers and friends)
+Current builds are signed for personal use but **not notarized by Apple**, so macOS asks for confirmation the first time:
+
+1. Open the DMG and drag **ResearchHub** into **Applications**.
+2. Open ResearchHub from Applications. macOS says it can't verify the app. Click **Done** (not "Move to Trash").
+3. Open **System Settings → Privacy & Security**, scroll down to the message about ResearchHub, click **Open Anyway**, and confirm with your password or Touch ID.
+4. From then on it opens normally.
+
+Alternatively, after step 1, run this once in Terminal: `xattr -dr com.apple.quarantine /Applications/ResearchHub.app`
+
+What testers should know:
+- Everyone starts with an empty library of their own. Nothing is shared between people.
+- AI features need the tester's own API key (Settings → AI models).
+- Discover works without any setup.
+- Updates arrive as a new DMG; see [Update the app](#update-the-app). Replacing the app keeps all data.
 
 ---
 
-## Build and run
+## Features at a glance
+
+| Area | What it does |
+| --- | --- |
+| **Library** | Collections for All papers, Recent, Reading list and your color-coded categories. Card or list layout, filter and sort, reading-progress rings, frequent-author chips, drag a card onto a category to file it. |
+| **Adding papers** | PDFs (picker or drag-and-drop), arXiv / DOI / PubMed / PMC / bioRxiv / medRxiv identifiers or links, batch import (one per line), and watch folders that import new PDFs automatically. Open With → ResearchHub in Finder also imports a PDF. |
+| **Reader** | Full-width PDF reader that remembers your page, tracks reading progress and time, and zooms smoothly. |
+| **Highlights and sticky notes** | Five highlight colors. Pin sticky notes in the left and right margins, linked to their passage and arranged automatically. Click any highlight to open its note. |
+| **Side panel** | Details (editable metadata), Highlights (list of all highlights), Notes (a Markdown note per paper) and Ask AI (chat about the paper). |
+| **Notebooks** | Markdown notebooks with Write / Split / Preview, `[[wiki links]]` to notes and papers, paper embeds, math, and backlinks. |
+| **Search** | Full-text search across titles, abstracts, PDF text, notes and highlights; semantic search for related ideas; saved searches. |
+| **Discover** | A "Latest for you" feed of new papers on your topics; search papers (arXiv, PubMed, OpenAlex, Crossref), researchers (OpenAlex, ORCID) and journals; follow topics; add results to your library in one click. |
+| **Citation explorer** | A radial graph of the papers a focus paper cites, closely related papers in your library, and external references. |
+| **Assistant** | Ask questions across one or more papers: compare them, find where they agree and disagree, or draft a literature review. Works with OpenAI, Anthropic, Google Gemini, xAI or DeepSeek. |
+| **Settings and more** | Light, dark or system appearance; citations (BibTeX/RIS); duplicate detection and merge; encrypted backup and restore. |
+
+---
+
+## How to use the app
+
+### 1. Add papers
+- Click **Add item** (top right), or press `⌘O` for the file picker.
+  - **Choose PDF files…** imports PDFs from your Mac.
+  - **Import from the web**: paste an arXiv ID or link, a DOI, a PubMed ID (`PMID:36303635`) or a direct PDF link. Paste several, one per line (`⇧↵`), to import them all at once.
+- Or drag PDFs from Finder anywhere into the window.
+- After a PDF import, a review window shows the details read from the PDF. Fix anything that's wrong and click **Save**, or **Skip**.
+- If you're viewing a category when you add a paper, the paper is filed in that category.
+- **Watch folders** (Settings → Watch folders) import any new PDF saved into a chosen folder, such as your Downloads.
+
+### 2. Organize your library
+- The sidebar has **All papers**, **Recent**, **Reading list** and **Discover**, then **My library** with your categories.
+- **New category +** creates a category. Hover over one to rename, recolor or delete it; deleting moves its papers to Uncategorized.
+- **Drag a paper card onto a category** in the sidebar to file it, or change the category in the paper's **Details**.
+- Click the **bookmark** on a card to add it to your **Reading list**.
+- Above the papers: filter (press `/`), sort (recently opened, recently added, title, newest year), and switch between **cards** and **list**. Click an author chip to see only that author's papers.
+- Each card's **⋯** menu has: Edit details, Reading list, Ask AI, Explore citations, Copy BibTeX / RIS, Save citation file, and Delete (which asks for confirmation).
+
+### 3. Read
+- Click a paper to open it. The title bar shows where you are (`My Library › ● Category › Paper`) and has buttons for: bookmark, cite, open the source page, and the **Details / Highlights / Notes / Ask AI** panel.
+- The floating bar at the bottom shows the page (type a number to jump), zoom `−` / `+` (or pinch, or press `+` `−` `0`), and a toggle for margin notes.
+- Reopening a paper offers **Continue at page N**. Reading progress and time spent update as you read.
+
+### 4. Highlight and take margin notes
+- **Select text** in the PDF. A toolbar appears:
+  - Click a **color dot** to highlight the text.
+  - Click **Note** to highlight it and start a sticky note in the margin.
+  - **Explain**, **Define** or **Why it matters** send the passage to Ask AI. **Copy** copies the text.
+- **Click any highlight** to open its sticky note, or start one if it has none.
+- Sticky notes sit in the **left or right margin** beside their passage, joined by a thin line, and arrange themselves so they never overlap. Long notes are shortened until you click into them.
+- A note's **⋯** button shows the quoted passage and lets you **change the color**, **ask AI**, or **delete** the highlight and note.
+- The side panel's **Highlights** tab lists every highlight and note in reading order; click one to jump to it.
+- Notes save automatically. An empty note disappears when you click away.
+
+### 5. Write notes
+- **Paper notes:** the side panel's **Notes** tab keeps a Markdown note for each paper. It's saved in the "Paper Notes" notebook and links back to the paper.
+- **Notebooks** (sidebar) hold any other notes in folders. Use **Write**, **Split** or **Preview**; notes save automatically (`⌘S` saves immediately).
+- Link with `[[Note name]]` or `[[paper:Title]]`, embed a paper card with `{{paper:Title}}`, and write math as `$x^2$`. Links and backlinks are listed under the preview.
+
+### 6. Find papers
+- **Search** (`⌘K`) looks inside your own library. **Full text** matches words in titles, abstracts, PDF text, notes and highlights; **Semantic** finds related ideas. **Save** a search to re-run it later and see what's new.
+- **Discover** looks at the wider literature:
+  - **Latest for you** shows the newest papers on your followed topics and categories. Choose the time window (week, month, 3 months, year).
+  - The search box has three modes: **Papers** (choose sources: arXiv, PubMed, OpenAlex, Crossref; sort by relevance or newest), **Authors** (OpenAlex and ORCID profiles, with each researcher's **Latest papers**) and **Journals** (with each journal's latest papers).
+  - Click a **topic chip** to see its latest papers, and **Follow** it to add it to your feed.
+  - **Add to library** imports a result. Papers you already have are marked **In library**.
+  - **Google Scholar** opens the same search in your browser. Google Scholar has no public API, so it can't be searched inside the app.
+
+### 7. Explore citations
+- **Citation explorer** draws a focus paper in the center with the papers it cites (in your library), closely related papers, and external references around it. Click a library paper to re-center the graph on it.
+
+### 8. Ask AI
+- One-time setup: **Settings → AI models**. Choose a provider and model and paste your API key.
+- **Ask AI** in the reader answers questions about the open paper.
+- **Assistant** (sidebar) uses one or more papers you tick on the left. Use the suggested prompts (Summarize, Compare, Agree vs disagree, Lit review…) or ask your own. Press `↵` to send, `⇧↵` for a new line.
+
+### 9. Settings
+- **General:** appearance (System / Light / Dark), an optional OpenAlex API key (raises Discover's rate limit), and the keyboard shortcut list.
+- **AI models:** provider, model and API keys.
+- **Watch folders**, **Duplicates** (review and merge copies of the same paper) and **Backup** (create or restore a backup file, optionally encrypted with a passphrase).
+
+---
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘O` | Add PDFs |
+| `⌘1` … `⌘6` | Library, Notebooks, Search, Explorer, Assistant, Discover |
+| `⌘K` | Search your library |
+| `/` | Filter the current collection |
+| `⌘\` | Show or hide the sidebar |
+| `⌘N` / `⌘S` | New note / save note |
+| `⌘,` | Settings |
+| `+` `−` `0` or pinch | Zoom the PDF (with the PDF focused) |
+| `↵` / `⇧↵` | Send / new line in AI chat |
+| `Esc` | Close a menu, dialog or note |
+
+---
+
+## Your data and privacy
+
+Everything is stored on your Mac in `~/Library/Application Support/researchhub/`:
+
+| Path | Contents |
+| --- | --- |
+| `researchhub-data.json` | Library: papers, categories, highlights and sticky notes, saved searches, watch folders |
+| `papers/` | Your imported PDFs (`<paper-id>.pdf`) |
+| `notebooks/<notebook>/<note>.md` | Notes as plain Markdown files |
+| `researchhub-data.corrupt-*.json` | A backup kept if the library file was ever damaged and repaired |
+| `researchhub-data.pre-legacy-import-*.json`, `.legacy-data-imported` | Backup and marker from the one-time import of older data |
+
+Preferences (appearance, layout, AI keys and models, the OpenAlex key) are stored in the app's local storage, on your Mac.
+
+**What goes online, and only when you use it:**
+- **AI features** send your question and text from the selected papers to the AI provider you chose, using your key.
+- **Discover** and identifier imports send your search terms to arXiv, PubMed (NCBI), OpenAlex, Crossref or ORCID.
+- Links you click open in your web browser.
+
+Nothing else leaves your Mac. There is no account, analytics or sync.
+
+**Safety:** the library file is written atomically (a temp file, then a rename), so a crash or two saves at once can't corrupt it. If it is ever damaged, ResearchHub saves a copy and recovers what it can. If nothing is recoverable, it shows an error rather than starting empty and overwriting your data. For extra safety, make a backup in Settings → Backup.
+
+**Older data:** builds before 2026-11-28 kept the library in a `data/` folder inside the project. The first launch of a newer build copies it into the folder above, once, without changing the original.
+
+---
+
+## What's new
+
+Plain-language summary of recent work. Technical details are in the [Changelog](#changelog).
+
+**December 2026: a real Mac app**
+- ResearchHub builds as a normal Mac app with its own icon. You install it from a DMG into Applications, and one download works on both Apple Silicon and Intel Macs.
+- Builds can be shared with friends without an Apple Developer account. Notarized builds are ready to set up for later.
+
+**November 2026: redesign, highlights, better Discover**
+- A complete redesign: warm, paper-like look, light and dark themes, a cleaner sidebar, and a card or list library.
+- A full-width reader that remembers your page and tracks progress.
+- A highlighter with sticky notes in both margins, arranged automatically. Click a highlight to open its note.
+- Discover now finds the **latest** papers from arXiv, PubMed and OpenAlex, searches researchers (OpenAlex and ORCID) and journals, and links out to Google Scholar.
+- Fixes: PDFs failed to render; the library could appear empty after its data file was damaged; the card menu was hidden behind other cards; long titles covered the title-bar buttons.
+
+---
+
+## Develop and run from source
 
 **Requirements:** macOS, Node.js 20+, npm.
 
 ```bash
-npm install          # also rebuilds better-sqlite3 for Electron (postinstall)
+npm install          # installs dependencies (postinstall rebuilds better-sqlite3, dev-only, for Electron)
 npm run dev          # Vite dev server + Electron with hot reload
 ```
+
+`npm run dev` uses the same library folder as the installed app, so you see your real data.
 
 | Command | What it does |
 | --- | --- |
@@ -110,32 +238,75 @@ npm run dev          # Vite dev server + Electron with hot reload
 | `npm start` | Build everything and launch Electron on the built files (no dev server) |
 | `npm run build` | Build the renderer (`dist/`) and main process (`dist-electron/`) |
 | `npm run typecheck` | Type-check the renderer and the main process |
-| `npm run dist` | Package a macOS `.dmg`/`.zip` with electron-builder into `release/` |
+| `npm run dist:local` | **Build the Mac app** (universal, ad-hoc signed) into `release/`. No Apple Developer account needed. |
+| `npm run dist` | Build the Mac app signed with your Developer ID and notarized (see [Signed and notarized builds](#signed-and-notarized-builds)) |
+| `npm run release` | `dist` plus publishing to the GitHub release feed (used by CI) |
 | `npm run dist:mas` | Package for the Mac App Store target |
-| `npm run rebuild` | Rebuild native modules (`better-sqlite3`) for the installed Electron |
-
-**Releases.** `.github/workflows/release-macos.yml` builds and publishes on `v*` tags. Signing and notarization need the repository secrets `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`. Also set `build.publish.owner`/`repo` in `package.json`; they are still placeholders.
+| `npm run rebuild` | Rebuild native modules (`better-sqlite3`, dev-only) for the installed Electron |
 
 ---
 
-## Where your data lives
+## Rebuild the Mac app
 
-All data is in Electron's user-data folder: `~/Library/Application Support/researchhub/`
+1. Make and test your changes with `npm run dev`.
+2. Bump `"version"` in `package.json` (for example `1.0.0` → `1.0.1`). The version appears in the DMG's file name and in Finder → Get Info, so testers can tell builds apart.
+3. Build:
+   ```bash
+   npm run dist:local
+   ```
+   This runs the type-checked production build, packages a universal app (Apple Silicon + Intel), ad-hoc signs it, and writes the DMG and zip to `release/`. The first build downloads the Electron runtimes and takes a few minutes; later builds are faster.
+4. Share **`release/ResearchHub-<version>-universal.dmg`** (see [Download: which file to get](#download-which-file-to-get)).
 
-| Path | Contents |
-| --- | --- |
-| `researchhub-data.json` | Library: papers, categories, highlights, saved searches, watch folders |
-| `papers/` | Imported PDFs (`<paper-id>.pdf`) |
-| `notebooks/<notebook>/<note>.md` | Notes as plain Markdown |
-| `researchhub-data.corrupt-*.json` | Backup of a damaged store file, written before automatic recovery |
-| `researchhub-data.pre-legacy-import-*.json` | Backup taken before importing the legacy `data/` folder |
-| `.legacy-data-imported` | Marker so the one-time legacy import runs only once |
+How the packaging is set up (`build` in `package.json`):
+- **Entry point:** `electron/launcher.js`, which loads `dist-electron/main.js`. The UI is `dist/`.
+- **Targets:** `dmg` and `zip`, `universal` architecture.
+- **Icon:** `build/icon.png` (1024×1024); electron-builder converts it to `.icns`.
+- **PDF association:** ResearchHub registers as a PDF viewer, so Finder's Open With imports the file.
+- **Bundle size:** `canvas` and `path2d` (Node-only extras of pdf.js) are excluded and native rebuilds are off (`npmRebuild: false`), because nothing the app loads at runtime is native.
 
-Preferences (theme, layout, AI keys and models, the optional OpenAlex key) are stored in the app's local storage. Highlights and sticky notes are stored with the library in `researchhub-data.json`.
+---
 
-**Legacy data.** Earlier builds kept the library in `./data/` inside the project. On first launch, ResearchHub copies those papers, PDFs, categories, highlights and notebooks into the folder above. It is additive: nothing in `./data/` is modified or deleted, and existing records with the same ID win. You can delete `./data/` once you have confirmed everything is there.
+## Update the app
 
-**Safety.** Store writes are atomic (temp file + rename) and queued, so overlapping saves cannot interleave. If the store file is damaged, it is backed up and the valid portion is recovered. If nothing can be recovered, the app shows an error instead of starting with an empty library that a later save would overwrite.
+### Your own copy
+1. Quit ResearchHub.
+2. Rebuild (see above).
+3. Replace the app: open the new DMG and drag ResearchHub onto Applications (choose **Replace**), or run
+   ```bash
+   ditto release/mac-universal/ResearchHub.app /Applications/ResearchHub.app
+   ```
+
+Your library is stored separately (see [Your data and privacy](#your-data-and-privacy)), so updating never touches papers, notes or highlights.
+
+### Testers' copies
+- Send the new DMG. Testers quit ResearchHub, drag the new version into Applications and choose **Replace**. Their data is kept.
+- They may need to do the **Open Anyway** step again for a new build.
+- There's no automatic updating yet: macOS only allows auto-update for apps signed with an Apple Developer ID. Once you have one, set `build.publish.owner` and `build.publish.repo` in `package.json` (currently placeholders) and publish with `npm run release`. The app checks for updates itself only when a real release feed is configured.
+
+### Dependencies
+- `npm outdated` lists newer package versions. After upgrading, run `npm run typecheck` and test in `npm run dev` before rebuilding.
+- Keep `pdfjs-dist` at the exact version `react-pdf` uses (currently 4.8.69). A mismatch stops PDFs from rendering.
+- Electron 30 is end-of-life; see [Known limitations](#known-limitations) before upgrading it.
+
+---
+
+## Signed and notarized builds
+
+Ad-hoc builds need the "Open Anyway" step on other Macs. To let anyone open ResearchHub normally:
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/) (paid, yearly).
+2. Create a **Developer ID Application** certificate (Xcode → Settings → Accounts, or developer.apple.com). It installs into your login keychain; `security find-identity -v -p codesigning` should list it.
+3. Create an [app-specific password](https://account.apple.com) for your Apple ID, and note your Team ID.
+4. Build:
+   ```bash
+   export APPLE_ID="you@example.com"
+   export APPLE_APP_SPECIFIC_PASSWORD="xxxx-xxxx-xxxx-xxxx"
+   export APPLE_TEAM_ID="ABCDE12345"
+   npm run dist
+   ```
+   electron-builder signs with your Developer ID (hardened runtime, entitlements in `build/entitlements.mac.plist`) and sends the app to Apple for notarization, which takes a few minutes. The resulting DMG opens on any Mac without warnings.
+
+**Releases from GitHub (CI).** `.github/workflows/release-macos.yml` runs `npm run release` when you push a `v*` tag. Add these repository secrets: `CSC_LINK` (the Developer ID certificate exported as a base64 `.p12`), `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`.
 
 ---
 
@@ -145,64 +316,74 @@ Preferences (theme, layout, AI keys and models, the optional OpenAlex key) are s
 electron/
   main.ts         Main process: window, menus, IPC handlers, JSON store, PDF parsing,
                   identifier import (arXiv, DOI, PubMed, PMC, bioRxiv, medRxiv), AI providers,
-                  backups, watch folders, citation export
+                  backups, watch folders, citation export, auto-update guard
+  discover.ts     Discover search and feeds: arXiv, PubMed (E-utilities), OpenAlex, Crossref, ORCID
   knowledge.ts    Library search (full-text + semantic), duplicates, citation graph
-  discover.ts     Discover search/feeds: arXiv, PubMed (E-utilities), OpenAlex, Crossref, ORCID
   preload.ts      contextBridge → window.researchAPI (typed in src/types.ts)
-  database.ts     SQLite + FTS5 layer — written but NOT wired in (see below)
-  launcher.js     Entry point; works around node_modules/electron shadowing the built-in module
+  database.ts     SQLite + FTS5 layer: written but not wired in
+  launcher.js     App entry point; works around node_modules/electron shadowing the built-in module
 src/
   App.tsx         App state, data loading, actions, title bar and view routing
-  lib/            api.ts (IPC wrapper), ai.ts (providers, presets, prompts),
+  lib/            api.ts (IPC wrapper), ai.ts (providers, presets, prompts), highlights.ts,
                   format.ts, view.ts (types, palette, local prefs)
-  components/     Sidebar, PdfViewer, ChatPanel, PaperForm, Markdown, icons, ui (Modal,
-                  Menu, Segmented, Toast, ProgressRing, EmptyState, Spinner)
+  components/     Sidebar, PdfViewer (reader, highlights, sticky notes), ChatPanel, PaperForm,
+                  Markdown, icons, ui (Modal, Menu, Segmented, Toast, ProgressRing, EmptyState, Spinner)
   views/          LibraryView, ReaderView, NotebooksView, SearchView, DiscoverView,
                   ExplorerView, AssistantView
   modals/         Add item, import review, category, prompt/confirm, Settings
   notebookLinks.ts  [[wiki link]] and {{paper:…}} resolution for notes
   styles.css      Design tokens (light/dark) and all component styles
+build/
+  icon.png        App icon source (1024×1024)
+  entitlements.mac.plist  Entitlements for signed builds
+release/          Build output (DMG, zip, app); not committed
 ```
 
-The renderer talks to the main process only through `window.researchAPI` (see `src/types.ts`). Each method maps to an `ipcMain.handle("research:…")` channel in `electron/main.ts`.
+The interface talks to the main process only through `window.researchAPI` (see `src/types.ts`). Each method maps to an `ipcMain.handle("research:…")` channel in `electron/main.ts`.
 
 ---
 
-## Known bugs and limitations
+## Known limitations
 
-- **Highlights are text-only and single-page.** A selection that spans two pages is highlighted on the first page only, and area highlights (figures, equations) aren't supported yet. Highlight positions come from pdf.js's text layer, so scanned PDFs without a text layer can't be highlighted.
-- **One-word topics are ambiguous in Discover.** A category named "Diffusion" also matches papers on cultural or chemical diffusion. Follow a more specific topic (for example "diffusion models") for a cleaner feed, or turn off sources you don't need.
-- **OpenAlex has a small keyless budget** shared per network. Heavy use can hit rate limits; add a free key in Settings → General. PubMed and arXiv can also rate-limit bursts; the app retries once, then shows which source failed.
-- **AI chat is single-turn and in-memory.** Each question is sent on its own, without earlier turns, and conversations are lost when the app restarts.
-- **API keys are stored in plain text** in the renderer's local storage. They should move to the macOS Keychain via Electron `safeStorage`.
-- **Partial write serialization.** `updatePaper` and `updatePaperProgress` are serialized. Other read-modify-write paths (imports, category and project changes) are not, so two of them landing at the same moment can still drop one update. The file itself can no longer be corrupted.
-- **The whole JSON store is rewritten on every change.** That is fine for hundreds of papers but will slow down for very large libraries. `electron/database.ts` (SQLite/FTS5) was started but is not connected.
-- **Paper notes are matched by title.** Renaming a paper starts a new note file; the old one remains in "Paper Notes".
-- **Discover "Add to library"** imports by arXiv ID, PubMed ID or DOI. Records with none of these fall back to a landing-page URL, which may not be importable.
-- **AI model presets are dated** (for example, Claude Sonnet 4). Custom model IDs work, but the presets in `src/lib/ai.ts` should be refreshed.
-- **Electron 30 is end-of-life.** Upgrading past 32 also requires replacing `File.path` (used for drag-and-drop) with `webUtils.getPathForFile`.
-- **No automated tests.** Verification so far has been manual, plus scripted UI runs.
-- **The renderer bundle is about 1 MB** (pdf.js, KaTeX, markdown); views are not code-split yet.
+- **Not notarized yet.** Other people must click "Open Anyway" once, and there's no auto-update (see [Signed and notarized builds](#signed-and-notarized-builds)).
+- **Large download.** The universal DMG is about 200 MB because it contains the runtime for both Apple Silicon and Intel.
+- **Highlights are text-only and single-page.** A selection spanning two pages is highlighted on the first page only. Figures and equations can't be area-highlighted yet. Scanned PDFs without a text layer can't be highlighted.
+- **One-word topics are ambiguous in Discover.** A category named "Diffusion" also matches papers on cultural or chemical diffusion. Follow a more specific topic (for example "diffusion models") or turn off sources you don't need.
+- **Rate limits.** OpenAlex has a small shared budget without a key (add a free one in Settings → General). PubMed and arXiv can also throttle bursts; the app retries once, then shows which source failed.
+- **AI chat is single-turn and not saved.** Each question is answered on its own, and conversations are cleared when the app restarts.
+- **API keys are stored unencrypted** in the app's local storage. They should move to the macOS Keychain.
+- **Partial write serialization.** Paper edits and reading progress are serialized; some other updates (imports, categories) are not, so two landing at the same instant can drop one change. The file itself can't be corrupted.
+- **The whole library file is rewritten on every change.** This is fine for hundreds of papers but will slow down for very large libraries. `electron/database.ts` (SQLite) was started but isn't connected.
+- **Paper notes are matched by title.** Renaming a paper starts a new note; the old one stays in "Paper Notes".
+- **AI model presets are dated.** Custom model IDs work, but the presets in `src/lib/ai.ts` should be refreshed.
+- **Electron 30 is end-of-life.** Upgrading past 32 also requires replacing `File.path` (drag-and-drop) with `webUtils.getPathForFile`.
+- **No automated tests.** Verification has been manual plus scripted UI runs.
 
 ---
 
-## What to build next
+## Roadmap
 
-1. **Richer annotations**: area highlights (Option-drag over figures), highlights spanning pages, AI comment threads on a highlight, and exporting highlights and notes to Markdown.
-2. **Keychain storage for API keys** (`safeStorage`) and a "Test key" button.
-3. **Multi-turn AI conversations** with saved history per paper.
-4. **Move the store to SQLite** using `electron/database.ts`, with per-record writes and a migration from JSON.
-5. **Serialize all store mutations** (or move to SQLite transactions) to remove the remaining lost-update race.
-6. **Reading-list ordering and goals**, and a "continue reading" shelf on the library page.
-7. **Category descriptions and nesting** (sub-categories).
-8. **Tests**: unit tests for `knowledge.ts` and the identifier parsers, plus a Playwright Electron smoke test.
+1. **Developer ID signing and notarization**, then auto-updates through GitHub Releases.
+2. **Richer annotations:** area highlights over figures, highlights across pages, AI comment threads on a highlight, export of highlights and notes to Markdown.
+3. **API keys in the Keychain** and a "Test key" button.
+4. **Multi-turn AI conversations** with saved history per paper.
+5. **SQLite storage** (using `electron/database.ts`) with per-record writes and a migration from JSON, which also removes the remaining write race.
+6. **Reading-list ordering and goals**, and a "continue reading" shelf.
+7. **Category descriptions and sub-categories.**
+8. **Tests:** unit tests for `knowledge.ts` and the identifier parsers, plus a Playwright smoke test of the packaged app.
 9. **Upgrade Electron** and refresh the AI model presets.
 
 ---
 
 ## Troubleshooting
 
-**`npm run dev` fails with "Electron failed to install correctly" or Electron won't start.** The Electron binary download may have been skipped. Run:
+**"ResearchHub can't be opened" / "Apple could not verify…" on a tester's Mac.** This is expected for builds that aren't notarized. Follow the **Open Anyway** steps in [Install](#install).
+
+**"ResearchHub is damaged and can't be opened."** The download was altered or not signed. Rebuild with `npm run dist:local` and re-send. As a last resort, a tester can run `xattr -dr com.apple.quarantine /Applications/ResearchHub.app`.
+
+**The installed app shows an empty library.** Make sure it is a build from 2026-11-28 or later. The library lives in `~/Library/Application Support/researchhub/`; check for `researchhub-data.json` there.
+
+**`npm run dev` fails with "Electron failed to install correctly" or Electron won't start.** The Electron download may have been skipped. Run:
 ```bash
 node node_modules/electron/install.js
 ```
@@ -214,9 +395,11 @@ npm run rebuild
 
 **Port 5173 already in use.** `npm run dev` frees it automatically. If not: `lsof -ti tcp:5173 | xargs kill -9`.
 
+**PDFs show "could not be rendered".** Check that `pdfjs-dist` in `package.json` matches the version `react-pdf` depends on (`npm ls pdfjs-dist` should show a single version).
+
 **"Your library file is damaged and could not be recovered".** The file is left untouched, and a copy is saved next to it as `researchhub-data.corrupt-<timestamp>.json`. Restore from a backup (Settings → Backup), or repair the JSON by hand. A file that is valid JSON followed by stray characters is repaired automatically.
 
-**Start fresh** (deletes your library):
+**Start fresh** (deletes your whole library; make a backup first):
 ```bash
 rm -rf ~/Library/Application\ Support/researchhub
 ```
@@ -227,13 +410,25 @@ rm -rf ~/Library/Application\ Support/researchhub
 
 Newest first. Each entry says what changed, why, and where, so later work can pick up the context.
 
-### 2026-11-28 — Sticky-note polish
+### 2026-12-05: README reorganized
+- Rewrote this README around readers and maintainers: which file to download, installing (including the tester "Open Anyway" steps), a task-by-task usage guide, keyboard shortcuts, data and privacy (what goes online), a plain-language "What's new", and step-by-step rebuild and update instructions.
+
+### 2026-12-05: Installable Mac app
+- **Packaging fixed.** `build.files` now includes `electron/launcher.js`, the app's entry point; before this, a packaged app could not start. Removed the missing `build/pdf-icon.icns` reference from the PDF file association. Finder's Open With → ResearchHub already imports the PDF through the existing `open-file` handler.
+- **App icon.** Added `build/icon.png` (1024×1024: green tile, paper sheet, serif "R", highlighted line); electron-builder converts it to `.icns`. It was rendered from SVG with headless Chrome, so redraw it the same way to change it.
+- **Universal build.** `mac.target` builds `dmg` and `zip` for `universal` (Apple Silicon + Intel in one download). Verified: the binary contains `x86_64` and `arm64`, passes `codesign --verify --deep --strict`, and launches on both architectures (Intel under Rosetta).
+- **Smaller bundle.** `better-sqlite3` moved to devDependencies, since nothing loads it at runtime. `canvas`/`path2d` (pdfjs-dist's Node-only optionals) are excluded from `files`, and `npmRebuild: false` skips native rebuilds. The DMG went from 214 MB to 200 MB (sizes as Finder shows them).
+- **Scripts.** `dist:local` makes an ad-hoc signed build with no Apple account (identity `-`, hardened runtime off). `dist` makes a Developer ID signed and notarized build. `release` publishes, and CI (`.github/workflows/release-macos.yml`) now runs it.
+- **Updater guard.** The auto-updater only runs when `app-update.yml` exists and doesn't contain the placeholder publish owner, and update errors are caught. Ad-hoc builds can't auto-update on macOS anyway.
+- `release/` added to `.gitignore`.
+
+### 2026-11-28: Sticky-note polish
 - **Options behind a toggle.** Sticky notes show only their text, clamped to about five lines until edited. A **⋯** button reveals the quoted passage, color, page, Ask AI and delete; the tray folds away when focus leaves the note.
 - **Click a highlight to open its note.** Clicking a highlight focuses its note, or opens a blank one, and turns margin notes on if they were hidden. The old highlight popover was removed. Empty notes close when you leave them.
 - **Two-margin auto layout.** `layoutNotes()` in `src/components/PdfViewer.tsx` places each note on the side where its passage starts and stacks notes so they never overlap. A note switches sides only if staying would push it more than `max(140px, 1.6 × note height)` below its passage. Below a reader width of 980px (`DUAL_MARGIN_MIN_WIDTH`), it uses one right-hand margin. Connectors run to whichever side the note is on.
 - Files: `src/components/PdfViewer.tsx` (layout, `StickyNote`), `src/styles.css` (`.sticky-note`, `.sticky-toggle`, `.sticky-options`).
 
-### 2026-11-28 — Highlights, multi-source Discover, UI fixes
+### 2026-11-28: Highlights, multi-source Discover, UI fixes
 - **Highlighter and sticky notes.** There are five highlight colors, and each highlight can carry a margin note. Highlights are stored through the existing `addHighlight`/`deleteHighlight` IPC as `content: { kind: "rh-text-v1", text, color }`, `position: { pageNumber, rects }` (rects are page-relative fractions) and `comment: { text: note }`. `addHighlight` is now an upsert (same id replaces) and is serialized with `withStoreLock`. A Highlights tab in the reader panel lists all highlights. Files: `src/lib/highlights.ts`, `src/views/ReaderView.tsx` (`useHighlights`, `HighlightList`), `electron/main.ts`.
 - **Discover rebuilt** on a new `electron/discover.ts`:
   - Paper search covers arXiv (Atom API), PubMed (E-utilities), OpenAlex and Crossref; author search covers OpenAlex and ORCID; journal search uses OpenAlex.
@@ -245,7 +440,7 @@ Newest first. Each entry says what changed, why, and where, so later work can pi
 - **Card menu fix.** Dropdown menus (`Menu` in `src/components/ui.tsx`) render in a portal with fixed positioning and flip upward near the bottom of the window. Neighboring cards no longer cover them, and "Delete paper" is reachable.
 - **Long titles.** Breadcrumb crumbs no longer shrink; the current title truncates with an ellipsis.
 
-### 2026-11-28 — UI redesign and data-safety fixes
+### 2026-11-28: UI redesign and data-safety fixes
 - **Data safety** (`electron/main.ts`):
   - Store writes are atomic (temp file + rename) and queued.
   - A damaged store is backed up as `*.corrupt-*.json` and recovered; if it can't be recovered, the app reports an error instead of loading an empty library that a later save would persist.
@@ -268,5 +463,4 @@ Newest first. Each entry says what changed, why, and where, so later work can pi
 - **Code structure:** the 3,300-line `App.tsx` was split into `src/lib`, `src/components`, `src/views` and `src/modals`, and about 20 unused files from an abandoned refactor were deleted. The five session-log markdown files were merged into this README.
 
 ### How these changes were verified
-Changes were checked by driving the real Electron app with Playwright (`playwright-core`'s `_electron`) against a **scratch copy** of the user's data, passed with `--user-data-dir`, so the real library was never touched. Each run clicked through the affected flows and took screenshots. For anything that touches stored data, test the same way: never point automated runs at `~/Library/Application Support/researchhub`.
-
+Changes were checked by driving the real Electron app with Playwright (`playwright-core`'s `_electron`) against a **scratch copy** of the user's data, passed with `--user-data-dir`, so the real library was never touched. Each run clicked through the affected flows and took screenshots. The packaged app was tested the same way, by launching `release/mac-universal/ResearchHub.app/Contents/MacOS/ResearchHub` directly. For anything that touches stored data, test this way: never point automated runs at `~/Library/Application Support/researchhub`.

@@ -10,7 +10,9 @@
     "build:renderer": "vite build",
     "build:electron": "tsc -p electron/tsconfig.json",
     "build": "npm run build:renderer && npm run build:electron",
-    "dist": "npm run build && electron-builder --mac",
+    "dist": "npm run build && electron-builder --mac --publish never",
+    "dist:local": "npm run build && electron-builder --mac --publish never --config.mac.identity=- --config.mac.hardenedRuntime=false",
+    "release": "npm run build && electron-builder --mac --publish always",
     "dist:mas": "npm run build && electron-builder --mac mas",
     "start": "npm run build && RH_RENDERER=dist electron .",
     "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit",
@@ -21,7 +23,6 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "better-sqlite3": "^12.10.0",
     "electron-updater": "^6.8.3",
     "katex": "^0.16.44",
     "pdf-parse": "^1.1.1",
@@ -42,6 +43,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
     "ansi-regex": "^6.2.2",
+    "better-sqlite3": "^12.11.1",
     "concurrently": "^9.2.1",
     "electron": "^30.0.0",
     "electron-builder": "^26.8.1",
@@ -61,12 +63,26 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "package.json"
+      "electron/launcher.js",
+      "package.json",
+      "!**/node_modules/canvas/**",
+      "!**/node_modules/path2d/**"
     ],
+    "npmRebuild": false,
     "mac": {
       "target": [
-        "dmg",
-        "zip"
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
       ],
       "category": "public.app-category.productivity",
       "hardenedRuntime": true,
@@ -76,15 +92,18 @@
         {
           "ext": "pdf",
           "name": "PDF Document",
-          "role": "Viewer",
-          "icon": "build/pdf-icon.icns"
+          "role": "Viewer"
         }
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "publish": {
       "provider": "github",
       "owner": "YOUR_GITHUB_OWNER",
       "repo": "YOUR_RELEASE_REPO"
+    },
+    "dmg": {
+      "title": "ResearchHub ${version}"
     }
   }
 }
