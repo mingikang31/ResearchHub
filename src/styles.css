@@ -1269,6 +1269,17 @@ button.crumb {
   position: relative;
 }
 
+/* Pages, highlights and notes move together, so making room for a note is one cheap slide. */
+.pdf-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.pdf-track.slides {
+  transition: transform 0.16s var(--ease);
+}
+
 .pdf-page-slot {
   position: absolute;
   background: #fff;
@@ -1412,7 +1423,8 @@ button.zoom-label:hover {
 }
 
 .selection-toolbar {
-  position: fixed;
+  position: absolute;
+  width: max-content;
   z-index: 50;
   display: flex;
   align-items: center;
@@ -1424,6 +1436,10 @@ button.zoom-label:hover {
   box-shadow: var(--shadow-lg);
   transform: translate(-50%, calc(-100% - 10px));
   animation: rise 0.15s var(--ease);
+}
+
+.selection-toolbar.below {
+  transform: translate(-50%, 10px);
 }
 
 .selection-toolbar button {
@@ -1460,9 +1476,9 @@ button.zoom-label:hover {
   }
 }
 
-/* text layer selection colour on white pages */
+/* The viewer draws the selection itself (.hl-rect.selecting); see lib/pdfSelection.ts. */
 .pdf-page-slot .textLayer ::selection {
-  background: rgba(47, 125, 85, 0.28);
+  background: transparent;
 }
 
 .metadata-reader {
@@ -2788,9 +2804,11 @@ button.zoom-label:hover {
 }
 
 .color-swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(11, 24px);
+  justify-content: space-between;
+  row-gap: 10px;
+  column-gap: 6px;
 }
 
 .color-swatch {
@@ -3200,17 +3218,21 @@ button.zoom-label:hover {
   inset: 0;
   z-index: 3;
   pointer-events: none;
+  /* Blended once as a group: overlapping bars don't darken each other. */
+  mix-blend-mode: multiply;
 }
 
 .hl-rect {
   position: absolute;
   border-radius: 2px;
-  mix-blend-mode: multiply;
-  transition: box-shadow 0.15s;
+}
+
+.hl-rect.selecting {
+  background: #c5dfcf;
 }
 
 .hl-rect.active {
-  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.35);
+  filter: saturate(1.6) brightness(0.94);
 }
 
 .hl-rect.flash,
@@ -3270,7 +3292,7 @@ button.zoom-label:hover {
   color: #2a2622;
   cursor: text;
   user-select: text;
-  transition: top 0.22s var(--ease), left 0.22s var(--ease), box-shadow 0.15s;
+  transition: box-shadow 0.15s;
 }
 
 /* Notes in the left margin face the page: accent on the right edge. */
@@ -3903,4 +3925,153 @@ button.zoom-label:hover {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* ── Reader: where an internal link (citation, figure) landed ────── */
+.dest-marker {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  height: 3.2%;
+  min-height: 22px;
+  z-index: 3;
+  pointer-events: none;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent), 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+  animation: dest-flash 2.6s ease forwards;
+}
+.dest-marker.whole-page {
+  inset: 0;
+  height: auto;
+  background: transparent;
+  box-shadow: inset 0 0 0 3px var(--accent);
+}
+@keyframes dest-flash {
+  0%,
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.back-pill {
+  bottom: 70px;
+}
+
+/* ── Library: multi-select and sorting ───────────────────────────── */
+.select-check {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--on-accent);
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, border-color 0.12s;
+}
+.paper-card.selecting .select-check,
+.select-check:focus-visible {
+  opacity: 1;
+}
+.select-check.checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.paper-card.selecting .paper-card-top {
+  padding-left: 28px;
+}
+.paper-card-top {
+  transition: padding-left 0.12s;
+}
+.paper-card.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+}
+.paper-row .select-check {
+  position: static;
+  opacity: 1;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+}
+.paper-row.selected {
+  background: color-mix(in srgb, var(--accent-soft) 60%, transparent);
+}
+.paper-row.dragging,
+.paper-card.dragging {
+  opacity: 0.45;
+}
+.active-toggle {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.sort-trigger .subtle {
+  color: var(--text-3);
+  font-weight: 400;
+}
+.sort-head {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+.sort-head:hover,
+.sort-head.active {
+  color: var(--text);
+}
+.row-head-title {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.bulk-bar {
+  position: sticky;
+  bottom: 18px;
+  z-index: 20;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 8px 7px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  animation: rise 0.2s var(--ease);
+}
+.bulk-bar-count {
+  font-size: 13px;
+  font-weight: 600;
+  margin-right: 2px;
+}
+.bulk-bar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 2px;
+}
+.drag-count-badge {
+  position: fixed;
+  top: -100px;
+  left: -100px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 12.5px var(--font-ui);
 }

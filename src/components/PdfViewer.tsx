@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import workerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -10,8 +11,17 @@ import {
   type HighlightColor,
   type HighlightRect,
   type PdfHighlight,
-  selectionGeometry
+  coveredBy
 } from "../lib/highlights";
+import {
+  clickRange,
+  type PageText,
+  readPageText,
+  syncNativeSelection,
+  wordAt,
+  wordRects,
+  wordText
+} from "../lib/pdfSelection";
 import { readLocal, writeLocal } from "../lib/view";
 import { Spinner } from "./ui";
 import { IconCopy, IconInfo, IconMinus, IconMore, IconPen, IconPlus, IconSparkle, IconTrash, IconX } from "./icons";
@@ -34,15 +44,19 @@ const DEFAULT_RATIO = 11 / 8.5;
 const NOTE_GAP = 22;
 const NOTE_SPACING = 10;
 const DEFAULT_NOTE_HEIGHT = 64;
-// Below this reader width there is only room for a single (right-hand) note margin.
-const DUAL_MARGIN_MIN_WIDTH = 980;
+const MAX_PAGE_WIDTH = 920;
+// Notes may reach this far (share of page width) into the page's own blank margin.
+const NOTE_OVERLAP = 0.07;
+const EDGE = 12;
+// Pointer travel (px) before a press becomes a selection rather than a click.
+const DRAG_THRESHOLD = 4;
 
 export type SelectionAction = "explain" | "define" | "why";
 
 export type HighlightHandlers = {
   highlights: PdfHighlight[];
   onCreate: (input: { pageNumber: number; rects: HighlightRect[]; text: string; color: HighlightColor }) => string;
-  onUpdate: (id: string, patch: Partial<Pick<PdfHighlight, "color" | "note">>) => void;
+  onUpdate: (id: string, patch: Partial<Pick<PdfHighlight, "color" | "note" | "rects" | "text">>) => void;
   onDelete: (id: string) => void;
   focusRequest: { id: string; nonce: number } | null;
 };
@@ -55,14 +69,44 @@ type PdfViewerProps = {
   highlightHandlers: HighlightHandlers;
 };
 
-type SelectionState = {
-  x: number;
-  y: number;
-  text: string;
-  geometry: { pageNumber: number; rects: HighlightRect[] } | null;
-};
+/** The passage being selected. `done` turns true when the drag ends, which shows the toolbar. */
+type SelectionState = { pageNumber: number; rects: HighlightRect[]; text: string; done: boolean };
 
 type Side = "left" | "right";
+
+/** Where an internal link (citation, figure, section) points, as fractions of its page. */
+type DestMarker = { page: number; y: number | null; x: number | null; nonce: number };
+
+/**
+ * Reads the target position out of an explicit PDF destination array
+ * ([pageRef, {name: "XYZ"}, left, top, zoom], FitH, FitR, …). PDF coordinates start at the
+ * bottom-left, so they are converted through the page viewport.
+ */
+async function destinationPoint(
+  pdf: PDFDocumentProxy,
+  dest: unknown,
+  pageNumber: number
+): Promise<{ x: number | null; y: number } | null> {
+  if (!Array.isArray(dest)) return null;
+  const kind = (dest[1] as { name?: string } | undefined)?.name;
+  let x: number | null = null;
+  let y: number | null = null;
+  if (kind === "XYZ") {
+    x = typeof dest[2] === "number" ? dest[2] : null;
+    y = typeof dest[3] === "number" ? dest[3] : null;
+  } else if (kind === "FitH" || kind === "FitBH") {
+    y = typeof dest[2] === "number" ? dest[2] : null;
+  } else if (kind === "FitR") {
+    x = typeof dest[2] === "number" ? dest[2] : null;
+    y = typeof dest[5] === "number" ? dest[5] : null;
+  }
+  if (y === null) return null;
+  const page = await pdf.getPage(pageNumber);
+  const viewport = page.getViewport({ scale: 1 });
+  const [left, top] = viewport.convertToViewportPoint(x ?? 0, y);
+  const clamp = (value: number) => Math.min(1, Math.max(0, value));
+  return { x: x === null ? null : clamp(left / viewport.width), y: clamp(top / viewport.height) };
+}
 
 type PlacedNote = {
   highlight: PdfHighlight;
@@ -120,6 +164,29 @@ function layoutNotes(
   return placed;
 }
 
+/** One rendered page. Memoised so notes, selection and scrolling never touch the canvas. */
+const PdfPage = memo(function PdfPage({
+  pageNumber,
+  width,
+  onRatio,
+  onRendered
+}: {
+  pageNumber: number;
+  width: number;
+  onRatio: (pageNumber: number, ratio: number) => void;
+  onRendered: (pageNumber: number) => void;
+}) {
+  return (
+    <Page
+      pageNumber={pageNumber}
+      width={width}
+      loading={null}
+      onLoadSuccess={(page) => onRatio(pageNumber, page.originalHeight / page.originalWidth)}
+      onRenderSuccess={() => onRendered(pageNumber)}
+    />
+  );
+});
+
 export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection, highlightHandlers }: PdfViewerProps) {
   const { highlights } = highlightHandlers;
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -145,6 +212,9 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
   const [noteHeights, setNoteHeights] = useState<Record<string, number>>({});
   const [showNotes, setShowNotes] = useState(() => readLocal("rh-margin-notes", "shown", ["shown", "hidden"]) === "shown");
   const [lastColor, setLastColor] = useState<HighlightColor>(() => readLocal<HighlightColor>("rh-highlight-color", "yellow", HIGHLIGHT_ORDER));
+  const [destMarker, setDestMarker] = useState<DestMarker | null>(null);
+  const [backStack, setBackStack] = useState<Array<{ top: number; page: number }>>([]);
+  const pdfRef = useRef<PDFDocumentProxy | null>(null);
   const anchorRef = useRef<{ page: number; fraction: number } | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onErrorRef = useRef(onError);
@@ -175,6 +245,9 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
     setSelection(null);
     setOpenNoteIds(new Set());
     setActiveNoteId(null);
+    setDestMarker(null);
+    setBackStack([]);
+    pdfRef.current = null;
     anchorRef.current = null;
     scrollRef.current?.scrollTo({ top: 0 });
 
@@ -236,18 +309,28 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
     [highlights, openNoteIds]
   );
   const notesVisible = showNotes && stickies.length > 0;
-  const dual = notesVisible && containerWidth >= DUAL_MARGIN_MIN_WIDTH;
   const noteWidth = Math.round(Math.min(236, Math.max(184, containerWidth * 0.16)));
-  const leftMargin = dual ? noteWidth + NOTE_GAP : 0;
-  const rightMargin = notesVisible ? noteWidth + NOTE_GAP : 0;
-
-  const baseWidth = Math.max(320, Math.min(containerWidth - 56 - leftMargin - rightMargin, 920));
+  // The page width depends only on the reader's width and zoom, never on notes: opening or closing
+  // a note must not re-render the PDF. Notes use the space beside the page and, if that is tight,
+  // a little of the page's own blank margin; the page only slides sideways to make room.
+  const baseWidth = Math.max(
+    320,
+    Math.min(MAX_PAGE_WIDTH, containerWidth - 56, (containerWidth - noteWidth - EDGE * 2) / (1 - NOTE_OVERLAP))
+  );
   const pageWidth = Math.round(baseWidth * zoom);
-  const groupWidth = leftMargin + pageWidth + rightMargin;
-  const totalWidth = Math.max(containerWidth, groupWidth + 56);
-  const groupLeft = Math.round((totalWidth - groupWidth) / 2);
-  const pageLeft = groupLeft + leftMargin;
-  const noteX: Record<Side, number> = { left: groupLeft, right: pageLeft + pageWidth + NOTE_GAP };
+  const minNoteSpace = noteWidth + EDGE - pageWidth * NOTE_OVERLAP;
+  const dual = notesVisible && containerWidth >= pageWidth + minNoteSpace * 2;
+  const rightSpace = notesVisible ? minNoteSpace : EDGE;
+  const totalWidth = Math.round(Math.max(containerWidth, EDGE + pageWidth + rightSpace));
+  const pageLeft = Math.round(Math.min((totalWidth - pageWidth) / 2, totalWidth - pageWidth - rightSpace));
+  const noteInset = Math.max(-NOTE_GAP, noteWidth + EDGE - (totalWidth - pageWidth - pageLeft));
+  // Relative to the page's left edge.
+  const noteX: Record<Side, number> = { left: noteInset - noteWidth, right: pageWidth - noteInset };
+  const shownWidth = useRef(pageWidth);
+  const slides = shownWidth.current === pageWidth;
+  useEffect(() => {
+    shownWidth.current = pageWidth;
+  }, [pageWidth]);
 
   const heights = useMemo(
     () => Array.from({ length: numPages }, (_unused, index) => Math.round(pageWidth * (ratios[index + 1] ?? defaultRatio))),
@@ -291,11 +374,11 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
         highlight,
         side,
         top,
-        anchorX: pageLeft + edge * pageWidth,
+        anchorX: edge * pageWidth,
         anchorY: pageTop + (first.y + first.h / 2) * pageHeight
       };
     });
-  }, [notesVisible, stickies, offsets, heights, noteHeights, dual, pageLeft, pageWidth]);
+  }, [notesVisible, stickies, offsets, heights, noteHeights, dual, pageWidth]);
 
   const pageAt = useCallback(
     (y: number) => {
@@ -346,7 +429,6 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
     if (!element) return;
     let frame = 0;
     const handleScroll = () => {
-      setSelection(null);
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
@@ -403,6 +485,60 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
     [offsets, numPages, scrollToY]
   );
 
+  /* ── Internal links: citations, figures, sections ──────────────── */
+
+  // react-pdf keeps the onItemClick it was first given, so it calls through this ref to
+  // always reach the current layout.
+  const jumpToDestinationRef = useRef<(item: { dest?: unknown; pageNumber: number }) => void>(() => undefined);
+  jumpToDestinationRef.current = ({ dest, pageNumber }) => {
+    const element = scrollRef.current;
+    const index = Math.min(Math.max(pageNumber, 1), numPages) - 1;
+    if (!element || offsets[index] === undefined) return;
+    const from = { top: element.scrollTop, page: currentPage };
+    const go = (point: { x: number | null; y: number } | null) => {
+      const fraction = point?.y ?? null;
+      const pageTop = offsets[index];
+      const target = fraction === null ? pageTop - 12 : pageTop + fraction * heights[index] - element.clientHeight * 0.22;
+      setBackStack((stack) => [...stack.slice(-19), from]);
+      setResumePage(null);
+      setSelection(null);
+      scrollToY(target);
+      setDestMarker({ page: index + 1, y: fraction, x: point?.x ?? null, nonce: Date.now() });
+    };
+    const pdf = pdfRef.current;
+    if (!pdf) return go(null);
+    destinationPoint(pdf, dest, index + 1).then(go, () => go(null));
+  };
+
+  const goBack = useCallback(() => {
+    const last = backStack[backStack.length - 1];
+    if (!last) return;
+    scrollToY(last.top);
+    setBackStack((stack) => stack.slice(0, -1));
+    setDestMarker(null);
+  }, [backStack, scrollToY]);
+
+  // ⌘[ (or ⌥←) goes back after following a link, wherever focus is in the reader.
+  useEffect(() => {
+    if (!backStack.length) return;
+    const handle = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable='true']")) return;
+      if ((event.key === "[" && event.metaKey) || (event.key === "ArrowLeft" && event.altKey)) {
+        event.preventDefault();
+        goBack();
+      }
+    };
+    window.addEventListener("keydown", handle);
+    return () => window.removeEventListener("keydown", handle);
+  }, [backStack.length, goBack]);
+
+  useEffect(() => {
+    if (!destMarker) return;
+    const timer = setTimeout(() => setDestMarker((current) => (current?.nonce === destMarker.nonce ? null : current)), 2600);
+    return () => clearTimeout(timer);
+  }, [destMarker]);
+
   // Jump to a highlight requested from the side panel.
   const focusRequest = highlightHandlers.focusRequest;
   useEffect(() => {
@@ -424,9 +560,8 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
       setShowNotes(true);
       setActiveNoteId(id);
       setFocusNote({ id, nonce: Date.now() });
-      flash(id);
     },
-    [flash]
+    []
   );
 
   const closeEmptyNote = useCallback((id: string) => {
@@ -440,54 +575,205 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
 
   /* ── Selection & highlight clicks ──────────────────────────────── */
 
-  const handleMouseUp = (event: React.MouseEvent) => {
-    const clientX = event.clientX;
-    const clientY = event.clientY;
-    const target = event.target as HTMLElement;
-    requestAnimationFrame(() => {
-      const current = window.getSelection();
-      const text = current?.toString().replace(/\s+/g, " ").trim() ?? "";
-      if (current && current.rangeCount > 0 && text.length >= 2 && scrollRef.current?.contains(current.anchorNode)) {
-        const range = current.getRangeAt(0);
-        const rect = range.getBoundingClientRect();
-        setSelection({ x: rect.left + rect.width / 2, y: Math.max(rect.top, 110), text, geometry: selectionGeometry(range) });
-        return;
-      }
-      setSelection(null);
+  const pageTexts = useRef(new Map<number, PageText>());
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), [paperId]);
 
-      // A plain click on a highlight opens its sticky note.
-      const slot = target.closest(".pdf-page-slot") as HTMLElement | null;
-      if (!slot) return;
+  const pageText = (slot: HTMLElement): PageText | null => {
+    const pageNumber = Number(slot.dataset.page);
+    const cached = pageTexts.current.get(pageNumber);
+    if (cached?.words[0].startNode.isConnected && Math.abs(cached.width - slot.offsetWidth) < 1) return cached;
+    const fresh = readPageText(slot);
+    if (fresh) pageTexts.current.set(pageNumber, fresh);
+    else pageTexts.current.delete(pageNumber);
+    return fresh;
+  };
+
+  const clearSelection = useCallback(() => {
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
+  }, []);
+
+  const handleRatio = useCallback((pageNumber: number, ratio: number) => {
+    setRatios((current) => (Math.abs((current[pageNumber] ?? 0) - ratio) < 0.001 ? current : { ...current, [pageNumber]: ratio }));
+  }, []);
+  // The canvas is redrawn: word edges have to be read from it again.
+  const handleRendered = useCallback((pageNumber: number) => void pageTexts.current.delete(pageNumber), []);
+  const handleItemClick = useCallback((item: { dest?: unknown; pageNumber: number }) => jumpToDestinationRef.current(item), []);
+
+  const clickHighlight = (slot: HTMLElement, clientX: number, clientY: number) => {
+    const box = slot.getBoundingClientRect();
+    const fx = (clientX - box.left) / box.width;
+    const fy = (clientY - box.top) / box.height;
+    const pageNumber = Number(slot.dataset.page);
+    const hit = highlights.find(
+      (highlight) =>
+        highlight.pageNumber === pageNumber &&
+        highlight.rects.some((r) => fx >= r.x && fx <= r.x + r.w && fy >= r.y - 0.002 && fy <= r.y + r.h + 0.002)
+    );
+    if (hit) openNote(hit.id);
+    else setActiveNoteId(null);
+  };
+
+  // Selecting text: the press, drag and release are handled here rather than by the browser, so the
+  // passage always follows whole words and what is shown while dragging is exactly what is saved.
+  const handleMouseDown = (event: React.MouseEvent) => {
+    const element = scrollRef.current;
+    const target = event.target as HTMLElement;
+    if (event.button !== 0 || !element || target.closest(".sticky-note, .selection-toolbar")) return;
+    // A press on the scrollbar lands on the scroller itself, outside its content box.
+    const frame = element.getBoundingClientRect();
+    if (event.clientX > frame.left + element.clientWidth || event.clientY > frame.top + element.clientHeight) return;
+
+    event.preventDefault(); // No native selection or link dragging. This also stops focus moving, so:
+    element.focus({ preventScroll: true });
+    endDrag.current?.();
+    clearSelection();
+    const slot = target.closest(".pdf-page-slot") as HTMLElement | null;
+    if (!slot) {
+      setActiveNoteId(null);
+      return;
+    }
+
+    const page = pageText(slot);
+    const pageNumber = Number(slot.dataset.page);
+    const locate = (clientX: number, clientY: number) => {
       const box = slot.getBoundingClientRect();
-      const fx = (clientX - box.left) / box.width;
-      const fy = (clientY - box.top) / box.height;
-      const pageNumber = Number(slot.dataset.page);
-      const hit = highlights.find(
-        (highlight) =>
-          highlight.pageNumber === pageNumber &&
-          highlight.rects.some((r) => fx >= r.x && fx <= r.x + r.w && fy >= r.y - 0.002 && fy <= r.y + r.h + 0.002)
-      );
-      if (hit) openNote(hit.id);
-      else setActiveNoteId(null);
-    });
+      return { x: clientX - box.left, y: clientY - box.top };
+    };
+    const down = locate(event.clientX, event.clientY);
+    const pressed = page ? wordAt(page, down.x, down.y) : 0;
+    let span: [number, number] | null = null;
+    let reached = pressed;
+    const show = (next: [number, number], done: boolean) => {
+      if (!page) return;
+      if (!done && span && span[0] === next[0] && span[1] === next[1]) return;
+      span = next;
+      setSelection({ pageNumber, rects: wordRects(page, ...next), text: done ? wordText(page, ...next) : "", done });
+      if (done) syncNativeSelection(page, ...next);
+    };
+    if (page && event.detail > 1) {
+      show(clickRange(page, pressed, event.detail), true);
+      return;
+    }
+
+    let dragging = false;
+    let pointer = { x: event.clientX, y: event.clientY };
+    let timer = 0;
+    const update = () => {
+      if (!page) return;
+      const at = locate(pointer.x, pointer.y);
+      reached = wordAt(page, at.x, at.y, reached);
+      let from = pressed;
+      let to = reached;
+      // A drag that starts or stops in the space between two words doesn't include the word it hasn't touched.
+      const forward = to >= from;
+      const sameLine = (a: number, b: number) => page.words[a]?.line === page.words[b]?.line;
+      if (from !== to) {
+        if (forward && down.x > page.words[from].x1) from += 1;
+        else if (!forward && down.x < page.words[from].x0) from -= 1;
+      }
+      if (from !== to) {
+        if (forward && at.x < page.words[to].x0 && sameLine(to, to - 1)) to -= 1;
+        else if (!forward && at.x > page.words[to].x1 && sameLine(to, to + 1)) to += 1;
+      }
+      show([from, to], false);
+    };
+    // Keep scrolling while the pointer is held at the top or bottom edge.
+    const autoScroll = () => {
+      const view = element.getBoundingClientRect();
+      const over = pointer.y < view.top + 28 ? pointer.y - view.top - 28 : pointer.y > view.bottom - 28 ? pointer.y - view.bottom + 28 : 0;
+      if (over) {
+        element.scrollTop += Math.max(-18, Math.min(18, over * 0.35));
+        update();
+      }
+      timer = requestAnimationFrame(autoScroll);
+    };
+    const move = (next: MouseEvent) => {
+      pointer = { x: next.clientX, y: next.clientY };
+      if (!dragging) {
+        if (!page || Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) < DRAG_THRESHOLD) return;
+        dragging = true;
+        timer = requestAnimationFrame(autoScroll);
+      }
+      update();
+    };
+    const stop = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      cancelAnimationFrame(timer);
+      endDrag.current = null;
+    };
+    const up = (release: MouseEvent) => {
+      stop();
+      if (dragging) {
+        if (span) show(span, true);
+        // Releasing over the link the drag started on would otherwise follow it.
+        const swallow = (click: MouseEvent) => {
+          click.preventDefault();
+          click.stopPropagation();
+        };
+        window.addEventListener("click", swallow, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
+      } else if (!target.closest("a")) {
+        clickHighlight(slot, release.clientX, release.clientY);
+      }
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    endDrag.current = stop;
   };
 
   const createHighlight = (color: HighlightColor, withNote: boolean) => {
-    if (!selection?.geometry) return;
-    const id = highlightHandlers.onCreate({ ...selection.geometry, text: selection.text, color });
+    if (!selection) return;
+    const { pageNumber, rects, text } = selection;
     setLastColor(color);
+    clearSelection();
+    // Highlighting the same passage again changes the existing highlight instead of stacking another.
+    const samePage = highlights.filter((entry) => entry.pageNumber === pageNumber);
+    let id = samePage.find((entry) => coveredBy(rects, entry.rects) > 0.985)?.id;
+    if (id) {
+      highlightHandlers.onUpdate(id, { color });
+    } else {
+      const inside = samePage.filter((entry) => coveredBy(entry.rects, rects) > 0.9);
+      const kept = inside.find((entry) => entry.note.trim()) ?? inside[0];
+      if (kept) {
+        id = kept.id;
+        highlightHandlers.onUpdate(id, { color, rects, text });
+        for (const entry of inside) if (entry !== kept && !entry.note.trim()) highlightHandlers.onDelete(entry.id);
+      } else {
+        id = highlightHandlers.onCreate({ pageNumber, rects, text, color });
+      }
+    }
     if (withNote) openNote(id);
-    window.getSelection()?.removeAllRanges();
-    setSelection(null);
   };
 
   const runSelectionAction = (kind: SelectionAction | "copy") => {
     if (!selection) return;
     if (kind === "copy") void api("copyText", selection.text).catch(() => undefined);
     else onAskAboutSelection(kind, selection.text);
-    window.getSelection()?.removeAllRanges();
-    setSelection(null);
+    clearSelection();
   };
+
+  // The toolbar sits above the passage, or below it when there is no room, and scrolls with it.
+  const toolbar = (() => {
+    const element = scrollRef.current;
+    if (!selection?.done || !element) return null;
+    const top = offsets[selection.pageNumber - 1] ?? 0;
+    const height = heights[selection.pageNumber - 1] ?? 0;
+    const first = selection.rects[0];
+    const last = selection.rects[selection.rects.length - 1];
+    const above = top + first.y * height;
+    const below = above - element.scrollTop < 56;
+    const half = Math.min(250, containerWidth / 2);
+    const viewLeft = element.scrollLeft - pageLeft;
+    const center = (first.x + first.w / 2) * pageWidth;
+    return {
+      below,
+      left: Math.max(viewLeft + half, Math.min(viewLeft + containerWidth - half, center)),
+      top: below ? top + (last.y + last.h) * height : above
+    };
+  })();
 
   const highlightsByPage = useMemo(() => {
     const map = new Map<number, PdfHighlight[]>();
@@ -510,12 +796,14 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
         className="pdf-scroll"
         ref={scrollRef}
         tabIndex={0}
-        onMouseUp={handleMouseUp}
+        onMouseDown={handleMouseDown}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;
           if (event.key === "+" || event.key === "=") setZoom((value) => clampZoom(value + 0.1));
           if (event.key === "-") setZoom((value) => clampZoom(value - 0.1));
           if (event.key === "0") setZoom(1);
+          if (event.key === "Escape") clearSelection();
+
         }}
       >
         {file && (
@@ -526,8 +814,9 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
             externalLinkTarget="_blank"
             loading={null}
             error={null}
-            onItemClick={({ pageNumber }) => scrollToPage(pageNumber)}
+            onItemClick={handleItemClick}
             onLoadSuccess={(pdf) => {
+              pdfRef.current = pdf;
               setNumPages(pdf.numPages);
               setLoading(false);
               void pdf.getPage(1).then((page) => {
@@ -549,6 +838,7 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
             }}
           >
             <div className="pdf-pages" style={{ width: totalWidth, height: totalHeight }}>
+             <div className={`pdf-track ${slides ? "slides" : ""}`} style={{ width: pageWidth, transform: `translateX(${pageLeft}px)` }}>
               {heights.map((height, index) => {
                 const pageNumber = index + 1;
                 const inRange = index >= range[0] && index <= range[1];
@@ -557,25 +847,23 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
                   <div
                     key={pageNumber}
                     className="pdf-page-slot"
-                    style={{ width: pageWidth, height, top: offsets[index], left: pageLeft }}
+                    style={{ width: pageWidth, height, top: offsets[index], left: 0 }}
                     data-page={pageNumber}
                   >
                     {inRange && (
-                      <Page
-                        pageNumber={pageNumber}
-                        width={pageWidth}
-                        loading={null}
-                        onLoadSuccess={(page) => {
-                          const ratio = page.originalHeight / page.originalWidth;
-                          setRatios((current) =>
-                            Math.abs((current[pageNumber] ?? 0) - ratio) < 0.001 ? current : { ...current, [pageNumber]: ratio }
-                          );
-                        }}
-                      />
+                      <PdfPage pageNumber={pageNumber} width={pageWidth} onRatio={handleRatio} onRendered={handleRendered} />
                     )}
-                    {pageHighlights?.length ? (
+                    {pageHighlights?.length || selection?.pageNumber === pageNumber ? (
                       <div className="hl-layer" aria-hidden>
-                        {pageHighlights.map((highlight) =>
+                        {selection?.pageNumber === pageNumber &&
+                          selection.rects.map((rect, rectIndex) => (
+                            <div
+                              key={`selection-${rectIndex}`}
+                              className="hl-rect selecting"
+                              style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.w * 100}%`, height: `${rect.h * 100}%` }}
+                            />
+                          ))}
+                        {pageHighlights?.map((highlight) =>
                           highlight.rects.map((rect, rectIndex) => (
                             <div
                               key={`${highlight.id}-${rectIndex}`}
@@ -592,13 +880,29 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
                         )}
                       </div>
                     ) : null}
+                    {destMarker?.page === pageNumber && (
+                      <div
+                        key={destMarker.nonce}
+                        className={`dest-marker ${destMarker.y === null ? "whole-page" : ""}`}
+                        style={
+                          destMarker.y === null
+                            ? undefined
+                            : {
+                                top: `${Math.max(0, destMarker.y * 100 - 0.6)}%`,
+                                // Start at the target (e.g. the right-hand column of references).
+                                left: `${destMarker.x !== null && destMarker.x > 0.04 && destMarker.x < 0.9 ? destMarker.x * 100 - 2 : 5}%`
+                              }
+                        }
+                        aria-hidden
+                      />
+                    )}
                   </div>
                 );
               })}
 
               {placedNotes.length > 0 && (
                 <>
-                  <svg className="note-connectors" width={totalWidth} height={totalHeight} aria-hidden>
+                  <svg className="note-connectors" width={pageWidth} height={totalHeight} aria-hidden>
                     {placedNotes.map(({ highlight, side, top, anchorX, anchorY }) => {
                       const endX = side === "left" ? noteX.left + noteWidth : noteX.right;
                       const endY = top + 18;
@@ -642,6 +946,36 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
                   ))}
                 </>
               )}
+      {toolbar && (
+        <div className={`selection-toolbar ${toolbar.below ? "below" : ""}`} style={{ left: toolbar.left, top: toolbar.top }} onMouseDown={(event) => event.preventDefault()}>
+              <span className="swatches">
+                {HIGHLIGHT_ORDER.map((color) => (
+                  <button
+                    key={color}
+                    className={`swatch ${color === lastColor ? "current" : ""}`}
+                    style={{ background: HIGHLIGHT_COLORS[color].solid }}
+                    title={`Highlight ${HIGHLIGHT_COLORS[color].label.toLowerCase()}`}
+                    aria-label={`Highlight ${HIGHLIGHT_COLORS[color].label}`}
+                    onClick={() => createHighlight(color, false)}
+                  />
+                ))}
+              </span>
+              <button onClick={() => createHighlight(lastColor, true)} title="Highlight and add a margin note">
+                <IconPen size={13} /> Note
+              </button>
+              <span className="sep" />
+          <button onClick={() => runSelectionAction("explain")}>
+            <IconSparkle size={13} /> Explain
+          </button>
+          <button onClick={() => runSelectionAction("define")}>Define</button>
+          <button onClick={() => runSelectionAction("why")}>Why it matters</button>
+          <span className="sep" />
+          <button onClick={() => runSelectionAction("copy")} title="Copy">
+            <IconCopy size={13} />
+          </button>
+        </div>
+      )}
+             </div>
             </div>
           </Document>
         )}
@@ -663,7 +997,18 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
         </div>
       )}
 
-      {resumePage && (
+      {backStack.length > 0 && (
+        <div className="resume-pill back-pill">
+          <button onClick={goBack} title="Go back to where you were (⌘[)">
+            ← Back to page {backStack[backStack.length - 1].page}
+          </button>
+          <button className="icon-btn sm" onClick={() => setBackStack([])} aria-label="Dismiss">
+            <IconX size={12} />
+          </button>
+        </div>
+      )}
+
+      {resumePage && backStack.length === 0 && (
         <div className="resume-pill">
           <button
             onClick={() => {
@@ -738,40 +1083,6 @@ export function PdfViewer({ paperId, onError, onPageChange, onAskAboutSelection,
           </button>
         </div>
       )}
-
-      {selection && (
-        <div className="selection-toolbar" style={{ left: selection.x, top: selection.y }} onMouseDown={(event) => event.preventDefault()}>
-          {selection.geometry && (
-            <>
-              <span className="swatches">
-                {HIGHLIGHT_ORDER.map((color) => (
-                  <button
-                    key={color}
-                    className={`swatch ${color === lastColor ? "current" : ""}`}
-                    style={{ background: HIGHLIGHT_COLORS[color].solid }}
-                    title={`Highlight ${HIGHLIGHT_COLORS[color].label.toLowerCase()}`}
-                    aria-label={`Highlight ${HIGHLIGHT_COLORS[color].label}`}
-                    onClick={() => createHighlight(color, false)}
-                  />
-                ))}
-              </span>
-              <button onClick={() => createHighlight(lastColor, true)} title="Highlight and add a margin note">
-                <IconPen size={13} /> Note
-              </button>
-              <span className="sep" />
-            </>
-          )}
-          <button onClick={() => runSelectionAction("explain")}>
-            <IconSparkle size={13} /> Explain
-          </button>
-          <button onClick={() => runSelectionAction("define")}>Define</button>
-          <button onClick={() => runSelectionAction("why")}>Why it matters</button>
-          <span className="sep" />
-          <button onClick={() => runSelectionAction("copy")} title="Copy">
-            <IconCopy size={13} />
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -830,7 +1141,8 @@ function StickyNote({
     if (!focusNonce) return;
     const input = inputRef.current;
     if (!input) return;
-    input.focus();
+    // Without preventScroll the browser jumps the PDF to bring the note into view.
+    input.focus({ preventScroll: true });
     input.setSelectionRange(input.value.length, input.value.length);
   }, [focusNonce]);
 

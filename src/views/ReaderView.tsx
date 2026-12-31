@@ -89,7 +89,7 @@ function useHighlights(paperId: string, onError: (message: string) => void) {
       const existing = highlightsRef.current.find((entry) => entry.id === id);
       if (!existing) return;
       const next = { ...existing, ...patch };
-      if (next.note === existing.note && next.color === existing.color) return;
+      if (next.note === existing.note && next.color === existing.color && next.rects === existing.rects) return;
       setHighlights((current) => current.map((entry) => (entry.id === id ? next : entry)));
       persist(next);
     },

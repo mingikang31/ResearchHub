@@ -404,6 +404,15 @@ function getLegacyDataRoot(): string {
   return path.join(isDev ? appPath : path.dirname(appPath), "data");
 }
 
+/**
+ * Deletes a saved PDF, but only from this library's own papers folder. A record can point elsewhere
+ * (for example in a copied library), and that file is not ours to delete.
+ */
+async function removeSavedPdf(localPath: string | undefined): Promise<void> {
+  if (!localPath || path.dirname(path.resolve(localPath)) !== path.resolve(getPapersDir())) return;
+  await fs.rm(localPath, { force: true });
+}
+
 async function pathExists(targetPath: string): Promise<boolean> {
   try {
     await fs.access(targetPath);
@@ -1796,7 +1805,7 @@ async function mergeDuplicateGroup(
 
     try {
       if (duplicate.localPath && duplicate.localPath !== canonical.localPath) {
-        await fs.rm(duplicate.localPath, { force: true });
+        await removeSavedPdf(duplicate.localPath);
       }
     } catch {
       // Ignore missing duplicate files during merge cleanup.
@@ -3996,21 +4005,49 @@ async function updatePaperUnlocked(paperId: string, patch: PaperPatch) {
 }
 
 async function deletePaper(paperId: string): Promise<void> {
-  const state = await readStore();
-  const paper = state.papers.find((record) => record.id === paperId);
-  if (!paper) {
-    return;
-  }
+  await deletePapers([paperId]);
+}
 
-  state.papers = state.papers.filter((record) => record.id !== paperId);
-  if (state.highlights[paperId]) {
-    delete state.highlights[paperId];
-  }
+/** Deletes several papers (records, highlights and saved PDFs) in one locked write. */
+async function deletePapers(paperIds: string[]): Promise<number> {
+  const ids = new Set(Array.isArray(paperIds) ? paperIds.filter((id) => typeof id === "string") : []);
+  if (!ids.size) return 0;
+  const removed = await withStoreLock(async () => {
+    const state = await readStore();
+    const doomed = state.papers.filter((record) => ids.has(record.id));
+    if (!doomed.length) return [];
+    state.papers = state.papers.filter((record) => !ids.has(record.id));
+    for (const id of ids) delete state.highlights[id];
+    await writeStore(state);
+    return doomed;
+  });
+  for (const paper of removed) await removeSavedPdf(paper.localPath);
+  return removed.length;
+}
 
-  await writeStore(state);
-  if (paper.localPath) {
-    await fs.rm(paper.localPath, { force: true });
-  }
+/**
+ * Applies the same change to several papers in one locked write, so a multi-select action
+ * can't lose updates to concurrent single-paper writes.
+ */
+async function updatePapersBulk(paperIds: string[], patch: { categoryId?: string; readingList?: boolean }) {
+  const ids = new Set(Array.isArray(paperIds) ? paperIds.filter((id) => typeof id === "string") : []);
+  return withStoreLock(async () => {
+    const state = await readStore();
+    if (patch.categoryId !== undefined && !state.categories.some((category) => category.id === patch.categoryId)) {
+      throw new Error("Category not found.");
+    }
+    state.papers = state.papers.map((paper) =>
+      ids.has(paper.id)
+        ? {
+            ...paper,
+            ...(patch.categoryId !== undefined ? { categoryId: patch.categoryId } : {}),
+            ...(typeof patch.readingList === "boolean" ? { readingList: patch.readingList } : {})
+          }
+        : paper
+    );
+    await writeStore(state);
+    return state.papers.filter((paper) => ids.has(paper.id)).map(withPdfUrl);
+  });
 }
 
 async function listPapers() {
@@ -4173,6 +4210,10 @@ async function deleteCategory(categoryId: string) {
 }
 
 async function movePaperToCategory(paperId: string, categoryId: string) {
+  return withStoreLock(() => movePaperToCategoryUnlocked(paperId, categoryId));
+}
+
+async function movePaperToCategoryUnlocked(paperId: string, categoryId: string) {
   const state = await readStore();
   const paperIndex = state.papers.findIndex(paper => paper.id === paperId);
   if (paperIndex === -1) {
@@ -4741,6 +4782,10 @@ app.whenReady().then(async () => {
   ipcMain.handle("research:move-paper-to-category", (_event, paperId: string, categoryId: string) =>
     movePaperToCategory(paperId, categoryId)
   );
+  ipcMain.handle("research:update-papers-bulk", (_event, paperIds: string[], patch: { categoryId?: string; readingList?: boolean }) =>
+    updatePapersBulk(paperIds, patch ?? {})
+  );
+  ipcMain.handle("research:delete-papers", (_event, paperIds: string[]) => deletePapers(paperIds));
   ipcMain.handle("research:update-paper-progress", (_event, paperId: string, progress: {
     views?: number;
     timeSpentSeconds?: number;

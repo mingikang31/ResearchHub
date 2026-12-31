@@ -120,23 +120,26 @@ What testers should know:
 
 ### 2. Organize your library
 - The sidebar has **All papers**, **Recent**, **Reading list** and **Discover**, then **My library** with your categories.
-- **New category +** creates a category. Hover over one to rename, recolor or delete it; deleting moves its papers to Uncategorized.
+- **New category +** creates a category and lets you pick one of 22 colors. Hover over one to rename, recolor or delete it; deleting moves its papers to Uncategorized.
 - **Drag a paper card onto a category** in the sidebar to file it, or change the category in the paper's **Details**.
+- **Work on several papers at once:** click **Select** above the papers (or `⌘`-click a card), then click the cards you want. `Shift`-click selects everything between two cards, and `⌘A` selects every paper shown. A bar at the bottom then offers **Move to category…**, **Add to / Remove from reading list** and **Delete** (asks first). You can also drag the selection onto a category in the sidebar. `Esc` or **Done** ends selecting.
 - Click the **bookmark** on a card to add it to your **Reading list**.
-- Above the papers: filter (press `/`), sort (recently opened, recently added, title, newest year), and switch between **cards** and **list**. Click an author chip to see only that author's papers.
+- Above the papers: filter (press `/`), **Sort** (**Year, newest first** is the default; also year oldest first, title A–Z or Z–A, first author's last name, date added, and last opened), and switch between **cards** and **list**. In the list, click the **Title**, **Author**, **Year** or **Opened** column heading to sort by it; click **Title** or **Year** again to reverse. Click an author chip to see only that author's papers.
 - Each card's **⋯** menu has: Edit details, Reading list, Ask AI, Explore citations, Copy BibTeX / RIS, Save citation file, and Delete (which asks for confirmation).
 
 ### 3. Read
 - Click a paper to open it. The PDF opens with the paper's **Details** panel beside it (close it with ✕ or the ⓘ button). The title bar shows where you are (`My Library › ● Category › Paper`) and has buttons for: bookmark, cite, open the source page, and the **Details / Highlights / Notes / Ask AI** panel.
 - A paper saved without a PDF shows its abstract with **Find PDF** (searches the open-access sources again and attaches what it finds) and **Attach PDF file…** (pick a PDF you downloaded in your browser).
 - The floating bar at the bottom shows the page (type a number to jump), zoom `−` / `+` (or pinch, or press `+` `−` `0`), and a toggle for margin notes.
+- **Citations, figures and section links:** click a colored citation number such as `[80]` or a link like "Figure 3" and the reader scrolls to that reference or figure and briefly outlines it. A **← Back to page N** button (or `⌘[`) returns you to where you were reading; it remembers several jumps. This works when the PDF has built-in links, which almost all arXiv and LaTeX papers do. Scanned PDFs or PDFs without links have nothing to click.
 - Reopening a paper offers **Continue at page N**. Reading progress and time spent update as you read.
 
 ### 4. Highlight and take margin notes
-- **Select text** in the PDF. A toolbar appears:
+- **Drag over text** in the PDF to select it. The selection follows whole words, stays in its column, and what you see while dragging is exactly what gets highlighted. **Double-click** selects a word and **triple-click** a line. Hold the pointer at the top or bottom edge to keep scrolling; `Esc` clears the selection. A toolbar appears:
   - Click a **color dot** to highlight the text.
   - Click **Note** to highlight it and start a sticky note in the margin.
   - **Explain**, **Define** or **Why it matters** send the passage to Ask AI. **Copy** copies the text.
+- Highlighting the same passage again changes its color, and selecting a longer passage around a highlight extends it, so highlights don't pile up.
 - **Click any highlight** to open its sticky note, or start one if it has none.
 - Sticky notes sit in the **left or right margin** beside their passage, joined by a thin line, and arrange themselves so they never overlap. Long notes are shortened until you click into them.
 - A note's **⋯** button shows the quoted passage and lets you **change the color**, **ask AI**, or **delete** the highlight and note.
@@ -187,8 +190,11 @@ What testers should know:
 | `⌘N` / `⌘S` | New note / save note |
 | `⌘,` | Settings |
 | `+` `−` `0` or pinch | Zoom the PDF (with the PDF focused) |
+| `⌘[` or `⌥←` | Back to where you were after clicking a citation or figure link |
+| `⌘`-click / `Shift`-click | Select one more paper / a range of papers in the library |
+| `⌘A` | Select every paper shown in the library |
 | `↵` / `⇧↵` | Send / new line in AI chat |
-| `Esc` | Close a menu, dialog or note |
+| `Esc` | Close a menu, dialog or note; clear a paper selection |
 
 ---
 
@@ -250,6 +256,17 @@ If macOS won't move the files to the Trash, ResearchHub puts everything back whe
 ## What's new
 
 Plain-language summary of recent work. Technical details are in the [Changelog](#changelog).
+
+**December 2026: steadier highlighting**
+- Dragging to highlight follows whole words and no longer jumps, doubles up or cuts through letters.
+- Opening and closing a note no longer redraws the page, so it is smooth.
+- Deleting a paper only ever deletes its PDF from the library folder, never a file elsewhere.
+
+**December 2026: citation links, multi-select, sorting**
+- Clicking a citation number or "Figure N" in a PDF jumps to that reference or figure and outlines it, with **Back to page N** to return.
+- Select several papers (**Select**, `⌘`-click or `Shift`-click) to move them to a category, add them to the reading list, or delete them in one go.
+- The library is sorted by year, newest first, by default; you can also sort by title, first author, date added or last opened.
+- Categories have 22 colors to choose from (two full rows).
 
 **December 2026: start over**
 - **Settings → General → Delete all papers and data** empties your library after you type `DELETE`. The red button lists exactly what will go, and everything goes to the Trash, so you can restore it until you empty the Trash. Resetting settings and API keys is optional.
@@ -382,6 +399,7 @@ electron/
 src/
   App.tsx         App state, data loading, actions, title bar and view routing
   lib/            api.ts (IPC wrapper), ai.ts (providers, model lists, prompts), highlights.ts,
+                  pdfSelection.ts (word-based text selection in PDFs),
                   identifiers.ts (parses pasted link lists), format.ts, view.ts (types, palette, prefs)
   components/     Sidebar, PdfViewer (reader, highlights, sticky notes), ChatPanel, PaperForm,
                   Markdown, icons, ui (Modal, Menu, Segmented, Toast, ProgressRing, EmptyState, Spinner)
@@ -478,6 +496,20 @@ rm -rf ~/Library/Application\ Support/researchhub
 ## Changelog
 
 Newest first. Each entry says what changed, why, and where, so later work can pick up the context.
+
+### 2026-12-30: Highlighting rebuilt, smooth notes, safer PDF deletion
+- **Selection** (`src/lib/pdfSelection.ts`, `handleMouseDown` in `src/components/PdfViewer.tsx`). **Why it glitched:** the browser's native selection ran over pdf.js's text layer, which is absolutely positioned spans in a substitute font, so drags through gaps jumped and edges landed inside letters. A page's text layer is now read once into words and lines (cached until the canvas redraws), word edges are aligned to the ink on the canvas, and the drag is handled by the viewer. The live preview and the saved highlight are the same rectangles. The native selection is still set on release so `⌘C` works. A drag that starts on a link selects text; a click still follows the link.
+- **Double highlights.** Fills are opaque and `.hl-layer` is blended once (`mix-blend-mode: multiply`), so overlapping bars don't darken. `createHighlight` recolors an existing highlight for the same passage, or extends one that the new passage contains (its note is kept), using `coveredBy()`.
+- **Lag when opening or closing a note.** **Why:** the page width depended on whether notes were showing, so every visible PDF page was re-rendered. The width now depends only on the reader width and zoom; `.pdf-track` slides with a transform and pages are memoised (`PdfPage`). Notes may overlap up to 7% of the page's blank margin in narrow windows. Keep page width independent of notes.
+- **PDF deletion guard** (`removeSavedPdf` in `electron/main.ts`). Paper records hold absolute `localPath`s, so deleting papers in a *copy* of the library deleted the original's PDFs. Deleting or merging now only removes files directly inside the running library's own `papers/` folder. **When testing on a copied library, rewrite every `localPath` to the copy first.**
+- **Verified** with real mouse input on isolated copies: 40 varied drags in a two-column paper plus 52 drags in four other papers, with no edge touching a letter; preview equals saved; no duplicates; 12 open/close rounds with 0 page redraws (the previous build redrew in 13 of 24 actions); notes fit from 1000 to 1700 px wide windows; citation links; zoom; the deletion guard.
+
+### 2026-12-13: Citation/figure links, multi-select, sorting, 22 colors
+- **Internal PDF links** (`src/components/PdfViewer.tsx`). **Why they did nothing:** react-pdf's `<Document>` stores `onItemClick` in a `useRef` on first render, when `numPages` was 0 and `offsets` empty, so `scrollToPage` always bailed. `onItemClick` now calls through `jumpToDestinationRef`, reassigned every render. `destinationPoint()` reads the explicit destination (`XYZ`, `FitH/FitBH`, `FitR`) and converts PDF user space to page fractions with `viewport.convertToViewportPoint`; the reader scrolls the target to ~22% from the top and draws `.dest-marker` (an accent band starting at the target's x, so a right-column reference doesn't tint the left column; whole-page outline for `Fit` destinations), which fades after 2.6 s. Each jump pushes the previous scroll position onto `backStack` (max 20); the **← Back to page N** pill and `⌘[` / `⌥←` (window-level listener while the stack is non-empty) pop it. Named destinations (`cite.*`, `figure.caption.*`) are resolved by react-pdf's LinkService.
+- **Multi-select** (`src/views/LibraryView.tsx`). **Select** toggles selection mode; `⌘`/`Ctrl`-click, `Shift`-click (range from the last clicked card, anchor read before the state update), `Space` on a focused card, `⌘A` (visible papers) and `Esc`. Selection is pruned to visible papers so filters can't hide what an action touches, and cleared when the collection changes. The sticky `.bulk-bar` has Select all / none, **Move to category…** (menu with ✓ when all are already there), reading-list toggle, Delete, and clear. Dragging a selected card drags the whole selection (custom "N papers" drag image); `App.tsx` tracks `draggedPaperIds`. New IPC `research:update-papers-bulk` (`{categoryId?, readingList?}`) and `research:delete-papers` apply all changes in **one** `withStoreLock` write; `movePaperToCategory` and `deletePaper` are now locked too (before, two quick single-paper writes could drop one another's change). Bulk delete confirms with the count.
+- **Sorting.** New keys `year-desc` (default), `year-asc`, `title-asc`, `title-desc`, `author` (first author's family name: the part before a comma, else the last word; then year), `added`, `opened`. Undated or author-less papers go last. Stored under `rh-library-sort-v2` because the old `rh-library-sort` had saved "opened" for everyone. List-view column headings sort.
+- **Palette.** `CATEGORY_COLOR_PALETTE` has 22 colors (row 1 bright, row 2 deeper), keeping all 12 earlier ones; `.color-swatches` is an 11-column grid, so it's always two full rows.
+- **Verified** with `round8.mjs` on the dev and packaged builds against a scratch copy of the library: default year order (undated last), oldest-first, title, author, the sort menu; 22 swatches in rows of 11; Select + clicks → 3 papers moved to a category in the store; ⌘-click + Shift-click → 5; Esc; ⌘A; bulk reading list; bulk delete with a "Delete 2 papers?" confirmation; dragging a 2-paper selection onto a sidebar category; list header sort and checkboxes; in *Point Transformer V3*, the `[cite.wu2022point]` link on page 1 landed on reference [90] on page 15 (marker within 0.6% of the computed position, on screen), Back returned to the exact scroll position, the Figure 1 link on page 2 landed on page 1, and `⌘[` went back. No console errors.
 
 ### 2026-12-05: Delete all papers and data
 - **What:** Settings → General ends with a red "Delete all papers and data" section (`DeleteLibrarySection` in `src/modals/SettingsModal.tsx`, `.danger-*` styles in `src/styles.css`). The red button opens an inline confirmation that lists counts (papers, PDF files with size, highlights and sticky notes, categories, notebook notes), offers **Also reset settings**, and enables **Delete everything** only when the field reads exactly `DELETE`. **Cancel** closes it without changes.

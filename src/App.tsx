@@ -30,7 +30,7 @@ import {
   UNCATEGORIZED_ID,
   writeLocal
 } from "./lib/view";
-import { stripMd, toNoteFileName } from "./lib/format";
+import { pluralize, stripMd, toNoteFileName } from "./lib/format";
 import { renderNotebookContent } from "./notebookLinks";
 import { sortCategoriesForDisplay, sortStringsAlphabetically } from "./sorting";
 import { Sidebar } from "./components/Sidebar";
@@ -131,7 +131,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [fileDragActive, setFileDragActive] = useState(false);
   const fileDragDepth = useRef(0);
-  const [draggedPaperId, setDraggedPaperId] = useState<string | null>(null);
+  const [draggedPaperIds, setDraggedPaperIds] = useState<string[] | null>(null);
 
   /* ── Modals ────────────────────────────────────────────────────── */
   const [addItemOpen, setAddItemOpen] = useState(false);
@@ -549,13 +549,13 @@ export default function App() {
     }
   };
 
-  const deletePaper = async (paper: PaperRecord) => {
+  const deletePaper = async (paper: PaperRecord): Promise<boolean> => {
     const ok = await confirm({
       title: "Delete paper?",
       message: `“${paper.title}” and its saved PDF will be removed from your library. This can't be undone.`,
       confirmLabel: "Delete paper"
     });
-    if (!ok) return;
+    if (!ok) return false;
     try {
       await api("deletePaper", paper.id);
       if (readerPaperId === paper.id) {
@@ -566,8 +566,10 @@ export default function App() {
       await refreshPapers();
       void refreshWorkspace();
       notify("Paper deleted.");
+      return true;
     } catch (error) {
       reportError(error, "Failed to delete paper.");
+      return false;
     }
   };
 
@@ -646,14 +648,67 @@ export default function App() {
   };
 
   const dropPaperOnCategory = async (categoryId: string) => {
-    const paperId = draggedPaperId;
-    setDraggedPaperId(null);
-    if (!paperId) return;
+    const paperIds = draggedPaperIds;
+    setDraggedPaperIds(null);
+    if (paperIds?.length) await movePapers(paperIds, categoryId);
+  };
+
+  /* ── Several papers at once (library multi-select) ─────────────── */
+
+  const replacePapers = (updated: PaperRecord[]) => {
+    const byId = new Map(updated.map((paper) => [paper.id, paper]));
+    setPapers((current) => current.map((paper) => byId.get(paper.id) ?? paper));
+  };
+
+  const movePapers = async (paperIds: string[], categoryId: string): Promise<boolean> => {
     try {
-      replacePaper(await api("movePaperToCategory", paperId, categoryId));
-      notify(`Moved to ${categoryById.get(categoryId)?.name ?? "category"}.`);
+      replacePapers(await api("updatePapersBulk", paperIds, { categoryId }));
+      notify(`Moved ${pluralize(paperIds.length, "paper")} to ${categoryById.get(categoryId)?.name ?? "the category"}.`, "success");
+      return true;
     } catch (error) {
-      reportError(error, "Failed to move paper.");
+      reportError(error, paperIds.length === 1 ? "Failed to move paper." : "Failed to move papers.");
+      return false;
+    }
+  };
+
+  const setReadingListMany = async (paperIds: string[], value: boolean): Promise<boolean> => {
+    try {
+      replacePapers(await api("updatePapersBulk", paperIds, { readingList: value }));
+      notify(`${value ? "Added" : "Removed"} ${pluralize(paperIds.length, "paper")} ${value ? "to" : "from"} the reading list.`, "success");
+      return true;
+    } catch (error) {
+      reportError(error, "Failed to update the reading list.");
+      return false;
+    }
+  };
+
+  const deletePapers = async (paperIds: string[]): Promise<boolean> => {
+    if (paperIds.length === 1) {
+      const paper = papers.find((entry) => entry.id === paperIds[0]);
+      if (!paper) return false;
+      return deletePaper(paper);
+    }
+    const ok = await confirm({
+      title: `Delete ${paperIds.length} papers?`,
+      message: `These ${paperIds.length} papers, their saved PDFs and their highlights will be removed from your library. This can't be undone.`,
+      confirmLabel: `Delete ${paperIds.length} papers`
+    });
+    if (!ok) return false;
+    try {
+      await api("deletePapers", paperIds);
+      if (readerPaperId && paperIds.includes(readerPaperId)) {
+        setReaderPaperId(null);
+        if (view === "reader") setView("library");
+      }
+      setAssistantIds((current) => current.filter((id) => !paperIds.includes(id)));
+      await refreshPapers();
+      void refreshWorkspace();
+      notify(`Deleted ${pluralize(paperIds.length, "paper")}.`);
+      return true;
+    } catch (error) {
+      reportError(error, "Failed to delete papers.");
+      await refreshPapers();
+      return false;
     }
   };
 
@@ -1255,7 +1310,7 @@ export default function App() {
         readingCount={readingCount}
         categories={sortedCategories}
         categoryCounts={categoryCounts}
-        isDraggingPaper={Boolean(draggedPaperId)}
+        isDraggingPaper={Boolean(draggedPaperIds?.length)}
         isDark={isDark}
         onNavigate={navigate}
         onSelectScope={selectScope}
@@ -1288,7 +1343,8 @@ export default function App() {
               actions={paperActions}
               onAddItem={() => setAddItemOpen(true)}
               onEditCategory={(categoryId) => setCategoryModal({ open: true, editingId: categoryId })}
-              onDragPaper={setDraggedPaperId}
+              onDragPaper={setDraggedPaperIds}
+              bulk={{ move: movePapers, setReadingList: setReadingListMany, remove: deletePapers }}
               filterInputRef={filterInputRef}
             />
           ) : (

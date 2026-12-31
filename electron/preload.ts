@@ -90,6 +90,9 @@ contextBridge.exposeInMainWorld("researchAPI", {
   attachPdf: (paperId: string) => safeInvoke("research:attach-pdf", paperId),
   updatePaper: (paperId: string, patch: unknown) => safeInvoke("research:update-paper", paperId, patch),
   deletePaper: (paperId: string) => safeInvoke("research:delete-paper", paperId),
+  deletePapers: (paperIds: string[]) => safeInvoke("research:delete-papers", paperIds),
+  updatePapersBulk: (paperIds: string[], patch: { categoryId?: string; readingList?: boolean }) =>
+    safeInvoke("research:update-papers-bulk", paperIds, patch),
   pickPdfs: () => safeInvoke("research:pick-pdfs"),
   listHighlights: (paperId: string) => safeInvoke("research:list-highlights", paperId),
   addHighlight: (paperId: string, highlight: HighlightPayload) =>

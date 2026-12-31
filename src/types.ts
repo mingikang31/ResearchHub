@@ -330,6 +330,8 @@ declare global {
       attachPdf: (paperId: string) => Promise<PaperRecord | null>;
       updatePaper: (paperId: string, patch: PaperPatch) => Promise<PaperRecord>;
       deletePaper: (paperId: string) => Promise<void>;
+      deletePapers: (paperIds: string[]) => Promise<number>;
+      updatePapersBulk: (paperIds: string[], patch: { categoryId?: string; readingList?: boolean }) => Promise<PaperRecord[]>;
       pickPdfs: () => Promise<string[]>;
 
       listHighlights: (paperId: string) => Promise<SavedHighlight[]>;

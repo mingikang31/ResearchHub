@@ -2,12 +2,14 @@ import type { SavedHighlight } from "../types";
 
 export type HighlightColor = "yellow" | "green" | "blue" | "pink" | "purple";
 
+// Fills are opaque: the whole highlight layer is multiplied onto the page once, so overlapping
+// highlights never add up to a darker band.
 export const HIGHLIGHT_COLORS: Record<HighlightColor, { fill: string; solid: string; paper: string; label: string }> = {
-  yellow: { fill: "rgba(250, 204, 21, 0.40)", solid: "#d9a90f", paper: "#fff6cf", label: "Yellow" },
-  green: { fill: "rgba(74, 222, 128, 0.36)", solid: "#2f9e57", paper: "#e3f6e8", label: "Green" },
-  blue: { fill: "rgba(96, 165, 250, 0.36)", solid: "#3d7fd6", paper: "#e2eefc", label: "Blue" },
-  pink: { fill: "rgba(244, 114, 182, 0.34)", solid: "#d24b8e", paper: "#fbe4ef", label: "Pink" },
-  purple: { fill: "rgba(167, 139, 250, 0.36)", solid: "#7d5fd8", paper: "#eee8fc", label: "Purple" }
+  yellow: { fill: "rgb(253, 235, 161)", solid: "#d9a90f", paper: "#fff6cf", label: "Yellow" },
+  green: { fill: "rgb(190, 243, 209)", solid: "#2f9e57", paper: "#e3f6e8", label: "Green" },
+  blue: { fill: "rgb(198, 223, 253)", solid: "#3d7fd6", paper: "#e2eefc", label: "Blue" },
+  pink: { fill: "rgb(251, 207, 230)", solid: "#d24b8e", paper: "#fbe4ef", label: "Pink" },
+  purple: { fill: "rgb(223, 213, 253)", solid: "#7d5fd8", paper: "#eee8fc", label: "Purple" }
 };
 
 export const HIGHLIGHT_ORDER: HighlightColor[] = ["yellow", "green", "blue", "pink", "purple"];
@@ -59,48 +61,21 @@ export function compareHighlights(a: PdfHighlight, b: PdfHighlight): number {
   return a.pageNumber - b.pageNumber || (a.rects[0]?.y ?? 0) - (b.rects[0]?.y ?? 0);
 }
 
-/**
- * Converts a DOM selection range inside a rendered PDF page into page-relative rects.
- * Rects on the same line are merged so a highlight renders as clean bars.
- */
-export function selectionGeometry(range: Range): { pageNumber: number; rects: HighlightRect[] } | null {
-  const startNode = range.startContainer;
-  const startElement = (startNode.nodeType === Node.ELEMENT_NODE ? startNode : startNode.parentElement) as Element | null;
-  const slot = startElement?.closest(".pdf-page-slot") as HTMLElement | null;
-  if (!slot) return null;
-  const pageNumber = Number(slot.dataset.page);
-  const box = slot.getBoundingClientRect();
-  if (!pageNumber || box.width === 0 || box.height === 0) return null;
+function area(rects: HighlightRect[]): number {
+  return rects.reduce((sum, rect) => sum + rect.w * rect.h, 0);
+}
 
-  const rects = Array.from(range.getClientRects())
-    .filter((rect) => rect.width > 1 && rect.height > 2)
-    .map((rect) => {
-      const left = Math.max(rect.left, box.left);
-      const top = Math.max(rect.top, box.top);
-      const right = Math.min(rect.right, box.right);
-      const bottom = Math.min(rect.bottom, box.bottom);
-      return { x: (left - box.left) / box.width, y: (top - box.top) / box.height, w: (right - left) / box.width, h: (bottom - top) / box.height };
-    })
-    // Drop empty, clipped-away and implausibly tall rects (pdf.js end-of-content markers).
-    .filter((rect) => rect.w > 0.002 && rect.h > 0.003 && rect.h < 0.06)
-    .sort((a, b) => a.y - b.y || a.x - b.x);
-
-  const merged: HighlightRect[] = [];
-  for (const rect of rects) {
-    const last = merged[merged.length - 1];
-    const sameLine = last && Math.abs(last.y + last.h / 2 - (rect.y + rect.h / 2)) < Math.min(last.h, rect.h) * 0.5;
-    if (sameLine && rect.x <= last.x + last.w + 0.012) {
-      const right = Math.max(last.x + last.w, rect.x + rect.w);
-      const bottom = Math.max(last.y + last.h, rect.y + rect.h);
-      last.x = Math.min(last.x, rect.x);
-      last.y = Math.min(last.y, rect.y);
-      last.w = right - last.x;
-      last.h = bottom - last.y;
-    } else {
-      merged.push({ ...rect });
+/** Share of `inner` (0–1) that lies under `outer`. */
+export function coveredBy(inner: HighlightRect[], outer: HighlightRect[]): number {
+  let shared = 0;
+  for (const a of inner) {
+    for (const b of outer) {
+      const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      if (w > 0 && h > 0) shared += w * h;
     }
   }
-  return merged.length ? { pageNumber, rects: merged } : null;
+  return Math.min(1, shared / (area(inner) || 1));
 }
 
 export function newHighlightId(): string {
